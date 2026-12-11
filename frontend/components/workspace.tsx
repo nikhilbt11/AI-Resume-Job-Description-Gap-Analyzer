@@ -6,6 +6,7 @@ import { currentUser, sessionKey } from "../lib/account";
 import { ApiError, checkGuest, checkHealth, errorMessage, submitAnalysis, type GuestSession } from "../lib/api";
 import type { AnalysisResult, AnalysisStage } from "../lib/analysis";
 import { AuthPanel, HistoryPanel } from "./account-panels";
+import { BrandMark } from "./brand";
 import { CreditPacks } from "./credit-packs";
 import { ErrorBanner } from "./error-banner";
 import { TailorWorkspace } from "./tailor-workspace";
@@ -46,10 +47,24 @@ export function Workspace() {
   const [saved, setSaved] = useState<SavedScan | undefined>();
   const [savedId, setSavedId] = useState<string | undefined>();
   const [view, setView] = useState(0);
+  const [inputsCollapsed, setInputsCollapsed] = useState(false);
+  const afterSignIn = useRef<"credits" | null>(null);
   const guestPrompted = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
+  const shell = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLElement>(null);
+  const engineering = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => () => activeRequest.current?.abort(), []);
+  useEffect(() => {
+    const element = header.current;
+    if (!element) return;
+    const measure = () => shell.current?.style.setProperty("--header-height", element.offsetHeight + "px");
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -145,13 +160,15 @@ export function Workspace() {
     setSavedId(undefined);
     setStage(null);
     setError("");
+    setInputsCollapsed(false);
   }, []);
 
   function signIn(next: AccountSession) {
     try { window.sessionStorage.setItem(sessionKey, next.token); } catch { /* Keep this session in memory. */ }
     resetResult();
     setAccount(next);
-    setDialog(null);
+    setDialog(afterSignIn.current);
+    afterSignIn.current = null;
   }
 
   const signOut = useCallback(() => {
@@ -251,13 +268,19 @@ export function Workspace() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="site-header">
+    <div className="flex min-h-screen flex-col" ref={shell}>
+      <header className="site-header" ref={header}>
         <div className="site-width nav-inner">
-          <a href="/" className="brand" aria-label="Resume Gap home">
-            <span className="brand-mark" aria-hidden="true"><span /></span>
-            <span>Resume Gap</span>
+          <a href="#workspace" className="brand" aria-label="ResumeGap workspace">
+            <BrandMark />
+            <span>ResumeGap</span>
+            <span className="engine-pill">AI ATS Engine</span>
           </a>
+          <nav className="site-navigation" aria-label="Product navigation">
+            <a href="#workspace">Workspace</a>
+            <a href="#how-it-works" onClick={() => { if (engineering.current) engineering.current.open = true; }}>How It Works</a>
+            <button type="button" onClick={() => setDialog("credits")}>Pricing</button>
+          </nav>
           <div className="nav-actions">
             {account ? (
               <>
@@ -267,7 +290,10 @@ export function Workspace() {
                 </span>
                 <button type="button" className="sign-in" onClick={() => setDialog("credits")}>+ Buy Credits</button>
                 <button type="button" className="sign-in" onClick={() => setDialog("history")}>My Scans</button>
-                <button type="button" className="text-action" onClick={signOut}>Logout</button>
+                <details className="account-menu">
+                  <summary aria-label="Account menu">{Array.from(account.user.name.trim()).slice(0, 1).join("").toUpperCase()}</summary>
+                  <div><strong>{account.user.name}</strong><p>{account.user.email}</p><button type="button" className="text-action" onClick={signOut}>Logout</button></div>
+                </details>
               </>
             ) : (
               <>
@@ -284,14 +310,25 @@ export function Workspace() {
         </div>
       </header>
 
-      <main className="site-width grow">
-        <section className="intro" aria-labelledby="workspace-title">
-          <h1 id="workspace-title">Tailor your resume<br className="hidden sm:inline" /> to the role.</h1>
-          <p>See how your resume matches the job, which keywords need attention, and which sections support the match.</p>
+      <main className="site-width grow" id="workspace">
+        <section className="intro hero-strip" data-compact={!!result} aria-labelledby="workspace-title">
+          <h1 id="workspace-title">{result ? "Resume workspace" : "Tailor your resume to the role."}</h1>
+          {!result && <>
+            <p>Find the gaps between your resume and the job description, review grounded edits, and export your application.</p>
+            <ul className="hero-capabilities">
+              <li>Semantic RAG Matching</li><li>Anti-Hallucination Guardrails</li><li>ATS PDF &amp; DOCX Export</li>
+            </ul>
+          </>}
         </section>
 
-        <div className="workspace-grid items-start">
-          <section className="panel" aria-labelledby="input-title">
+        {result && (
+          <div className="workspace-view">
+            <button type="button" className="review-button" aria-controls="resume-inputs" aria-expanded={!inputsCollapsed}
+              onClick={() => setInputsCollapsed((previous) => !previous)}>{inputsCollapsed ? "Show inputs" : "Hide inputs"}</button>
+          </div>
+        )}
+        <div className="workspace-grid items-start" data-results={!!result} data-focus={inputsCollapsed}>
+          <section className="panel input-panel" id="resume-inputs" hidden={inputsCollapsed} aria-labelledby="input-title">
             <div className="panel-heading">
               <h2 id="input-title">Resume & job description</h2>
               <p>Add the materials you want to compare.</p>
@@ -386,33 +423,47 @@ export function Workspace() {
             ) : null}
           </section>
         </div>
-        <details className="engineering-notes">
+        <details className="engineering-notes" id="how-it-works" ref={engineering}>
           <summary>How it works</summary>
           <dl>
             <div><dt>RAG embeddings</dt><dd>Match job requirements to relevant passages in your resume, including related wording.</dd></div>
             <div><dt>Anti-hallucination grounding</dt><dd>Check suggested edits against your resume evidence before you review them.</dd></div>
             <div><dt>ATS export</dt><dd>Download your reviewed resume as a single-column, selectable-text PDF or Word document.</dd></div>
           </dl>
+          <p className="scoring-explainer">The ATS audit weighs hard skills, responsibility fit, evidence placement, title alignment, bullet impact, and formatting. Missing must-have skills get separate knockout alerts.</p>
         </details>
       </main>
 
-      <footer className="site-width footer">
-        <p>Your resume is uploaded only when you start a scan.</p>
-        <div className="flex items-center gap-2.5">
+      <footer className="site-footer">
+        <div className="site-width">
+          <div className="footer-columns">
+            <div><a href="#workspace" className="brand"><BrandMark /> ResumeGap</a><p>Analyze your resume against a specific role, review grounded edits, and export your application.</p></div>
+            <nav aria-label="Footer product links">
+              <h2>Product</h2><a href="#workspace">Gap Analyzer</a><button type="button" onClick={() => setDialog("credits")}>Pricing</button>
+              <a href="#how-it-works" onClick={() => { if (engineering.current) engineering.current.open = true; }}>How RAG Scoring Works</a>
+            </nav>
+            <div><h2>Technology</h2><p>Powered by Semantic Embeddings &amp; Grounded AI</p><p>Your resume is uploaded when you start a scan.</p></div>
+          </div>
+        <div className="footer">
+          <p>© 2026 ResumeGap</p>
+          <div className="flex items-center gap-2.5">
           <p className="api-status" data-connection={connection} role="status">
             <span className="status-dot" aria-hidden="true" />{statusLabel}
           </p>
           {(connection === "offline" || (!account && guestUnavailable)) && (
             <button type="button" className="text-action" onClick={retryConnection}>Retry</button>
           )}
+          </div>
+        </div>
         </div>
       </footer>
       {(dialog === "login" || dialog === "register") && (
-        <AuthPanel key={dialog} initialMode={dialog} onClose={() => setDialog(null)} onSignIn={signIn}
+        <AuthPanel key={dialog} initialMode={dialog} onClose={() => { afterSignIn.current = null; setDialog(null); }} onSignIn={signIn}
           guestLimit={dialog === "register"} />
       )}
-      {dialog === "credits" && account && (
-        <CreditPacks account={account} onClose={() => setDialog(null)} onBalance={updateCredits}
+      {dialog === "credits" && (
+        <CreditPacks account={account} onClose={() => setDialog(null)}
+          onSignIn={() => { afterSignIn.current = "credits"; setDialog("login"); }} onBalance={updateCredits}
           onPurchased={confirmPurchase} onAccountError={handleAccountError} />
       )}
       {dialog === "history" && account && (

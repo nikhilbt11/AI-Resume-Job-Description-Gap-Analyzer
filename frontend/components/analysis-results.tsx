@@ -20,7 +20,7 @@ function MissingGroup({ title, keywords }: { title: string; keywords: MissingKey
 }
 
 export function AnalysisResults({ result }: { result: AnalysisResult }) {
-  const { baselineScore, matchedKeywords, missingKeywords, chunks } = result;
+  const { baselineScore, baselineAudit, matchedKeywords, missingKeywords, chunks } = result;
   const scoreLabel = baselineScore >= 75 ? "Strong alignment" : baselineScore >= 50 ? "Moderate alignment" : "Significant gaps";
   const sections = new Map<string, AnalysisResult["chunks"]>();
   for (const chunk of chunks) {
@@ -42,12 +42,40 @@ export function AnalysisResults({ result }: { result: AnalysisResult }) {
         </div>
       </section>
 
+      {baselineAudit && <>
+        <section>
+          <h3 className="result-heading">ATS Score Breakdown</h3>
+          <ul className="audit-grid">
+            {baselineAudit.pillars.map(({ id, label, weight, score, detail }) => (
+              <li key={id} className="audit-pillar">
+                <div><h4>{label}</h4><span>{weight}% weight</span></div>
+                <strong>{score}<small> / 100</small></strong>
+                <meter min={0} max={100} value={score} aria-label={label + " score"} />
+                <p>{detail}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section>
+          <h3 className="result-heading">ATS Parser &amp; Formatting Hygiene</h3>
+          <ul className="audit-checks">
+            {baselineAudit.hygieneChecks.map(({ label, status, detail }) => (
+              <li key={label}>
+                <div><h4>{label}</h4><p>{detail}</p></div>
+                <span data-status={status}>{status === "pass" ? "Pass" : "Warn"}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </>}
+
       <section>
         <h3 className="result-heading">Matched Keywords</h3>
         {matchedKeywords.length ? (
           <ul className="flex flex-wrap gap-2">
             {matchedKeywords.map(({ keyword, matchedSection, chunkId, similarity, matchType }) => {
-              const evidence = matchedSection + " · " + Math.round(similarity * 100) + "% cosine similarity · " + matchType.toLowerCase() + " match";
+              const evidence = baselineAudit ? matchedSection + " · " + matchType.toLowerCase() + " keyword evidence"
+                : matchedSection + " · " + Math.round(similarity * 100) + "% cosine similarity · " + matchType.toLowerCase() + " match";
               const target = "evidence-" + chunkId;
               return (
                 <li key={keyword}>
@@ -74,8 +102,10 @@ export function AnalysisResults({ result }: { result: AnalysisResult }) {
       <section>
         <h3 className="result-heading">Missing Keywords</h3>
         <div className="grid gap-3">
-          <MissingGroup title="High Priority" keywords={missingKeywords.filter(({ priority }) => priority === "High")} />
-          <MissingGroup title="Nice to Have" keywords={missingKeywords.filter(({ priority }) => priority === "Nice to Have")} />
+          <MissingGroup title={baselineAudit ? "Missing Must-Have Keywords (Knockout Risks)" : "High Priority"}
+            keywords={baselineAudit ? baselineAudit.knockoutAlerts.map((keyword) => ({ keyword, priority: "High", coverage: "Missing" }))
+              : missingKeywords.filter(({ priority }) => priority === "High")} />
+          <MissingGroup title="Nice-to-Have Keywords" keywords={missingKeywords.filter(({ priority }) => priority === "Nice to Have")} />
         </div>
       </section>
 

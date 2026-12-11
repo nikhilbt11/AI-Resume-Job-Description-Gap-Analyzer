@@ -4,9 +4,10 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import type { AccountSession, SavedScan, ScanListItem } from "../../shared/account.js";
 import { authenticate, deleteScan, getScan, listScans } from "../lib/account";
 import { ApiError } from "../lib/api";
+import { BrandMark } from "./brand";
 
-export function Panel({ title, onClose, children, suspended = false }: {
-  title: string; onClose: () => void; children: ReactNode; suspended?: boolean;
+export function Panel({ title, onClose, children, suspended = false, className }: {
+  title: string; onClose: () => void; children: ReactNode; suspended?: boolean; className?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -15,7 +16,7 @@ export function Panel({ title, onClose, children, suspended = false }: {
     return () => element?.close();
   }, [suspended]);
   return (
-    <dialog ref={dialog} className="account-panel" aria-label={title} onCancel={(event) => {
+    <dialog ref={dialog} className={["account-panel", className].filter(Boolean).join(" ")} aria-label={title} onCancel={(event) => {
       event.preventDefault();
       onClose();
     }}>
@@ -34,6 +35,7 @@ export function AuthPanel({ initialMode, onClose, onSignIn, guestLimit }: {
   const [mode, setMode] = useState(initialMode);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
@@ -61,24 +63,46 @@ export function AuthPanel({ initialMode, onClose, onSignIn, guestLimit }: {
   }
 
   return (
-    <Panel title="Your account" onClose={onClose}>
-      {guestLimit && <p>Sign up free to get 3 more resume tailoring credits!</p>}
-      <div className="review-controls" role="group" aria-label="Account action">
-        <button className="review-button" type="button" aria-pressed={mode === "login"} disabled={pending}
-          onClick={() => { setMode("login"); setError(""); }}>Login</button>
-        <button className="review-button" type="button" aria-pressed={mode === "register"} disabled={pending}
-          onClick={() => { setMode("register"); setError(""); }}>Register</button>
+    <Panel title="Your account" className="auth-panel" onClose={onClose}>
+      <div className="auth-layout">
+        <aside className="auth-overview">
+          <span className="auth-brand"><BrandMark /> ResumeGap</span>
+          <h3>3 free tailoring credits on signup</h3>
+          <p>See which job requirements your resume covers, then review grounded edits before you export.</p>
+          <div className="auth-example">
+            <p>Sample ATS alignment</p>
+            <strong>71% <span aria-hidden="true">→</span> 84%</strong>
+            <span>+13 percentage points</span>
+          </div>
+        </aside>
+        <div className="auth-fields">
+          {guestLimit && <p className="auth-message">Sign up free to get 3 more resume tailoring credits!</p>}
+          <div className="review-controls" role="group" aria-label="Account action">
+            <button className="review-button" type="button" aria-pressed={mode === "login"} disabled={pending}
+              onClick={() => { setMode("login"); setError(""); setShowPassword(false); }}>Login</button>
+            <button className="review-button" type="button" aria-pressed={mode === "register"} disabled={pending}
+              onClick={() => { setMode("register"); setError(""); setShowPassword(false); }}>Register</button>
+          </div>
+          <form className="account-form" aria-busy={pending} onSubmit={submit}>
+            {mode === "register" && <label>Name<input name="name" autoComplete="name" maxLength={120} required /></label>}
+            <label>Email<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
+            <label htmlFor="account-password">Password</label>
+            <div className="password-field">
+              <input key={mode} id="account-password" name="password" type={showPassword ? "text" : "password"}
+                autoComplete={mode === "register" ? "new-password" : "current-password"}
+                minLength={8} maxLength={72} aria-describedby={error ? "account-form-error" : undefined} required />
+              <button type="button" className="text-action" onClick={() => setShowPassword(!showPassword)}>
+                {showPassword ? "Hide" : "Show"}
+              </button>
+            </div>
+            {error && <p id="account-form-error" className="account-error" role="alert">{error}</p>}
+            <button className="primary" type="submit" disabled={pending}>
+              {pending && <span className="export-spinner" aria-hidden="true" />}
+              {pending ? "Please wait…" : mode === "register" ? "Create Account · 3 Free Credits" : "Sign In"}
+            </button>
+          </form>
+        </div>
       </div>
-      <form className="account-form" onSubmit={submit}>
-        {mode === "register" && <label>Name<input name="name" autoComplete="name" maxLength={120} required /></label>}
-        <label>Email<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
-        <label>Password<input key={mode} name="password" type="password" autoComplete={mode === "register" ? "new-password" : "current-password"}
-          minLength={8} maxLength={72} required /></label>
-        {error && <p className="account-error" role="alert">{error}</p>}
-        <button className="primary" type="submit" disabled={pending}>
-          {pending ? "Please wait…" : mode === "register" ? "Create Account · 3 Free Credits" : "Sign In"}
-        </button>
-      </form>
     </Panel>
   );
 }

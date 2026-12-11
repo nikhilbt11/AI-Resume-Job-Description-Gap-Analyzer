@@ -11,10 +11,12 @@ import { ErrorBanner } from "./error-banner";
 
 const rupees = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const purchaseStatus = { created: "Pending", paid: "Paid", failed: "Failed" } as const;
+const features = ["RAG Keyword Gap Analysis", "Anti-Hallucination Bullet Rewriter", "ATS-Friendly PDF & Word Export", "Saved Scan History"];
 
-export function CreditPacks({ account, onClose, onBalance, onPurchased, onAccountError }: {
-  account: AccountSession;
+export function CreditPacks({ account, onClose, onSignIn, onBalance, onPurchased, onAccountError }: {
+  account: AccountSession | null;
   onClose: () => void;
+  onSignIn: () => void;
   onBalance: (credits: number) => void;
   onPurchased: (credits: number, added: number) => void;
   onAccountError: (failure: unknown) => void;
@@ -31,7 +33,7 @@ export function CreditPacks({ account, onClose, onBalance, onPurchased, onAccoun
   const [proof, setProof] = useState<{ payment: CheckoutProof; added: number } | null>(null);
   const active = useRef<AbortController | null>(null);
   const checkout = useRef<InstanceType<NonNullable<Window["Razorpay"]>> | null>(null);
-  const { token, user } = account;
+  const token = account?.token;
 
   useEffect(() => () => {
     active.current?.abort();
@@ -48,16 +50,16 @@ export function CreditPacks({ account, onClose, onBalance, onPurchased, onAccoun
     }).catch((failure: unknown) => {
       if (!controller.signal.aborted) setCatalogError(errorMessage(failure, "Could not load credit packs."));
     });
-    void loadCheckout().then(() => {
+    if (token) void loadCheckout().then(() => {
       if (!controller.signal.aborted) setCheckoutReady(true);
     }).catch((failure: unknown) => {
       if (!controller.signal.aborted) setCatalogError(errorMessage(failure, "Could not load checkout."));
     });
     return () => controller.abort();
-  }, [reload, tab]);
+  }, [reload, tab, token]);
 
   useEffect(() => {
-    if (tab !== "history") return;
+    if (tab !== "history" || !token) return;
     const controller = new AbortController();
     void getPurchases(token, controller.signal).then((data) => {
       if (!controller.signal.aborted) setPurchases(data);
@@ -71,7 +73,7 @@ export function CreditPacks({ account, onClose, onBalance, onPurchased, onAccoun
   }, [onBalance, reload, tab, token]);
 
   async function confirm(payment: CheckoutProof, added: number) {
-    if (active.current) return;
+    if (active.current || !token) return;
     const controller = new AbortController();
     active.current = controller;
     setPhase("verifying");
@@ -95,6 +97,8 @@ export function CreditPacks({ account, onClose, onBalance, onPurchased, onAccoun
 
   async function buy(pack: CreditPack) {
     if (active.current || checkout.current || proof) return;
+    if (!account || !token) { onSignIn(); return; }
+    const { user } = account;
     const controller = new AbortController();
     active.current = controller;
     setPhase("creating");
@@ -150,11 +154,11 @@ export function CreditPacks({ account, onClose, onBalance, onPurchased, onAccoun
   }
 
   return (
-    <Panel title="Credit packs" suspended={phase === "checkout"} onClose={() => { if (!phase) onClose(); }}>
+    <Panel title="Credit packs" className="pricing-panel" suspended={phase === "checkout"} onClose={() => { if (!phase) onClose(); }}>
       <p>1 Credit = 1 Full Resume Gap Analysis + AI Tailoring + Unlimited PDF/DOCX Exports</p>
       <div className="review-controls" role="group" aria-label="Billing view">
         <button className="review-button" type="button" aria-pressed={tab === "packs"} disabled={!!phase} onClick={() => setTab("packs")}>Credit Packs</button>
-        <button className="review-button" type="button" aria-pressed={tab === "history"} disabled={!!phase} onClick={() => setTab("history")}>Billing History</button>
+        {account && <button className="review-button" type="button" aria-pressed={tab === "history"} disabled={!!phase} onClick={() => setTab("history")}>Billing History</button>}
       </div>
       {phase === "creating" && <p role="status">Preparing checkout…</p>}
       {phase === "verifying" && <p role="status">Confirming payment…</p>}
@@ -165,17 +169,21 @@ export function CreditPacks({ account, onClose, onBalance, onPurchased, onAccoun
       {tab === "packs" ? (
         <>
           {catalogError ? <ErrorBanner message={catalogError} onRetry={retry} />
-            : (!packs || !checkoutReady) && <p role="status">{packs ? "Loading secure checkout…" : "Loading credit packs…"}</p>}
+            : (!packs || (account && !checkoutReady)) && <p role="status">{packs ? "Loading secure checkout…" : "Loading credit packs…"}</p>}
           {packs && <ul className="credit-pack-list">
             {packs.map((pack) => <li key={pack.id} className="credit-pack" data-popular={!!pack.badge}>
               <div>
-                <h3>{pack.name} {pack.badge && <span className="pack-badge">{pack.badge}</span>}</h3>
-                <p><strong>{rupees.format(pack.amount / 100)}</strong> / {pack.credits} Credits</p>
+                <p className="pricing-badge">{pack.badge && <span className="pack-badge">{pack.badge}</span>}</p>
+                <h3>{pack.name}</h3>
+                <p className="pack-price"><strong>{rupees.format(pack.amount / 100)}</strong> / {pack.credits} credits</p>
+                <p className="unit-price">{rupees.format(pack.amount / (100 * pack.credits))} per credit</p>
               </div>
-              <button className="primary" type="button" disabled={!!phase || !!proof || !checkoutReady}
-                aria-label={"Buy Now · " + pack.name} onClick={() => buy(pack)}>Buy Now</button>
+              <ul className="plan-features">{features.map((feature) => <li key={feature}><span aria-hidden="true">✓</span>{feature}</li>)}</ul>
+              <button className="primary" type="button" disabled={!!phase || !!proof || (!!account && !checkoutReady)}
+                aria-label={(account ? "Buy Now · " : "Sign in to buy · ") + pack.name} onClick={() => buy(pack)}>{account ? "Buy Now" : "Sign in to buy"}</button>
             </li>)}
           </ul>}
+          <p className="razorpay-security">Secured by Razorpay <span aria-hidden="true">•</span> UPI, Cards &amp; NetBanking</p>
         </>
       ) : (
         <>

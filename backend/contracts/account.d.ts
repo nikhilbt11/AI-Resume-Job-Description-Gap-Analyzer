@@ -1,4 +1,4 @@
-import type { TailoredResumeResult, TailorRequest } from "./tailor.js";
+import type { AtsAudit, TailoredResumeResult, TailorRequest } from "./tailor.js";
 
 export interface AccountUser {
   id: string;
@@ -16,6 +16,7 @@ export interface AccountSession {
 export interface ScanAnalysis extends TailorRequest {
   roleTitle: string;
   baselineScore: number;
+  baselineAudit?: AtsAudit;
 }
 
 export type ReviewDecision = { mode: "accept" | "original" | "edit"; text?: string };

@@ -187,6 +187,25 @@ export function chunkResume(text: string): ResumeChunk[] {
   return chunks.map((chunk, index) => ({ id: "chunk_" + (index + 1), ...chunk }));
 }
 
+export function unheadedSummary(chunks: ResumeChunk[]) {
+  if (chunks.some(({ section }) => section === "Summary")) return undefined;
+  for (const { id, section, content } of chunks) {
+    if (section !== "Resume") break;
+    const lines = content.split("\n");
+    const contact = lines.findIndex(isContactRow);
+    if (contact < 0) continue;
+    let start = lines.slice(0, contact + 1).join("\n").length + 1;
+    for (const line of lines.slice(contact + 1)) {
+      if (!line.trim()) { start += line.length + 1; continue; }
+      if (line.length >= 40 && !resumeEntryHeading(line, "", section) && !resumeBulletMarker.test(line)) {
+        return { line, source: { chunkId: id, start, end: start + line.length } };
+      }
+      break;
+    }
+  }
+  return undefined;
+}
+
 export async function parseResume(buffer: Buffer): Promise<ResumeChunk[]> {
   if (!buffer.subarray(0, 1024).includes("%PDF-")) {
     throw new HttpError(422, "This file does not contain a valid PDF.");

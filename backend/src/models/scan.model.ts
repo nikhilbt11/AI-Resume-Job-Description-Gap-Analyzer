@@ -26,7 +26,7 @@ const matchedKeywordSchema = new Schema<MatchedKeyword>({
   chunkId: { type: String, required: true },
   matchedSection: { type: String, required: true },
   similarity: { type: Number, required: true, min: -1, max: 1 },
-  matchType: { type: String, enum: ["Exact", "Semantic"], required: true },
+  matchType: { type: String, enum: ["Exact", "Equivalent", "Semantic"], required: true },
 }, { _id: false });
 
 const missingKeywordSchema = new Schema<MissingKeyword>({

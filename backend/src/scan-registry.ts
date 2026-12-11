@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { ipKeyGenerator } from "express-rate-limit";
 import type { ScanAnalysis } from "../contracts/account.js";
-import type { TailorRequest } from "../contracts/tailor.js";
+import type { AtsAudit, TailorRequest } from "../contracts/tailor.js";
 import { HttpError } from "./api.js";
 
 export function fingerprint(payload: TailorRequest) {
@@ -18,7 +18,8 @@ export function fingerprint(payload: TailorRequest) {
 type ScanOwner = { userId: string } | { guestId: string; ipKey: string };
 type PendingScan = {
   digest: string;
-  baselineScore: number;
+  baselineAudit: AtsAudit;
+  roleTitle: string;
   expiresAt: number;
   busy: boolean;
   owner: ScanOwner;
@@ -36,7 +37,7 @@ export function createScanRegistry() {
   const maxScans = 10_000;
 
   return {
-    record(analysis: ScanAnalysis, owner: ScanOwner, jdText: string, companyOrTag: string) {
+    record(analysis: ScanAnalysis & { baselineAudit: AtsAudit }, owner: ScanOwner, jdText: string, companyOrTag: string) {
       const now = Date.now();
       for (const [id, scan] of scans) {
         if (scan.expiresAt > now) break;
@@ -48,7 +49,7 @@ export function createScanRegistry() {
         scans.delete(evictable[0]);
       }
       scans.set(analysis.scanId, {
-        digest: fingerprint(analysis), baselineScore: analysis.baselineScore, expiresAt: now + ttl, busy: false, owner,
+        digest: fingerprint(analysis), baselineAudit: analysis.baselineAudit, roleTitle: analysis.roleTitle, expiresAt: now + ttl, busy: false, owner,
         account: "userId" in owner ? { jdText, companyOrTag, roleTitle: analysis.roleTitle } : undefined,
       });
     },
@@ -62,7 +63,8 @@ export function createScanRegistry() {
       if (scan.busy) throw new HttpError(409, "A tailored resume is already being generated for this scan.");
       scan.busy = true;
       return {
-        baselineScore: scan.baselineScore,
+        baselineAudit: scan.baselineAudit,
+        roleTitle: scan.roleTitle,
         owner: scan.owner,
         account: scan.account,
         release: (completed: boolean) => {

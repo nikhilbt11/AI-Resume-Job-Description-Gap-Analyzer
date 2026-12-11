@@ -44,7 +44,7 @@ function validate(body: unknown): asserts body is TailorRequest {
   }
   if (!records(body.matchedKeywords, 48, ({ keyword, chunkId, matchedSection, similarity, matchType }) =>
     text(keyword, 240) && text(chunkId, 40) && text(matchedSection, 80) && typeof similarity === "number" &&
-    similarity >= -1 && similarity <= 1 && (matchType === "Exact" || matchType === "Semantic"))) {
+    similarity >= -1 && similarity <= 1 && (matchType === "Exact" || matchType === "Equivalent" || matchType === "Semantic"))) {
     throw new HttpError(400, "matchedKeywords must be the original array of matched terms and their evidence.");
   }
 }
@@ -79,7 +79,7 @@ export function createTailorRouter(scans: ScanRegistry, quota: GuestQuota, gemin
       }
       await requireCredit(userId, bypass);
     }
-    const { baselineScore, release, owner, account } = scans.reserve(body, userId, request.ip);
+    const { baselineAudit, roleTitle, release, owner, account } = scans.reserve(body, userId, request.ip);
     const controller = new AbortController();
     const onClose = () => controller.abort();
     response.once("close", onClose);
@@ -87,12 +87,12 @@ export function createTailorRouter(scans: ScanRegistry, quota: GuestQuota, gemin
     let completed = false;
     try {
       if ("guestId" in owner) finishGuest = quota.reserveTailor(owner.guestId, request.ip, body.scanId);
-      const tailored = await tailor(body, baselineScore, controller.signal);
+      const tailored = await tailor(body, baselineAudit, roleTitle, controller.signal);
       controller.signal.throwIfAborted();
       const { scanId, chunks, jdSummary, matchedKeywords, missingKeywords } = body;
       const data = userId && account
         ? await saveScan(userId, {
-          scanId, chunks, jdSummary, matchedKeywords, missingKeywords, roleTitle: account.roleTitle, baselineScore,
+          scanId, chunks, jdSummary, matchedKeywords, missingKeywords, roleTitle, baselineScore: baselineAudit.totalScore, baselineAudit,
         }, account.jdText, account.companyOrTag, tailored, bypass)
         : tailored;
       completed = true;

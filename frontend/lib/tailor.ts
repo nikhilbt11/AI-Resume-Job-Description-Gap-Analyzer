@@ -1,6 +1,6 @@
 import type { ResumeChunk, SourceRange, TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
 import type { FinalResumePayload } from "../../shared/resume-export.js";
-import { isRecord } from "./analysis";
+import { isAtsAudit, isRecord } from "./analysis";
 
 export type Decision = { mode: "accept" | "original" | "edit"; text?: string };
 type Decisions = Record<string, Decision>;
@@ -36,6 +36,8 @@ function score(value: unknown) {
 
 export function isTailoredResumeResult(value: unknown): value is TailoredResumeResult {
   return isRecord(value) && score(value.baselineScore) && score(value.projectedScore) &&
+    (value.baselineAudit === undefined || isAtsAudit(value.baselineAudit)) &&
+    (value.projectedAudit === undefined || isAtsAudit(value.projectedAudit)) &&
     stringArray(value.newlyCoveredKeywords) && isTailoredText(value.summary) &&
     isRecord(value.contactInfo) && typeof value.contactInfo.name === "string" &&
     typeof value.contactInfo.email === "string" && typeof value.contactInfo.phone === "string" &&

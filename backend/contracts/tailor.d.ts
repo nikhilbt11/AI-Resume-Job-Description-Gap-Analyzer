@@ -12,13 +12,25 @@ export type MatchedKeyword = {
   matchedSection: string;
   chunkId: string;
   similarity: number;
-  matchType: "Exact" | "Semantic";
+  matchType: "Exact" | "Equivalent" | "Semantic";
 };
 
 export type MissingKeyword = {
   keyword: string;
   priority: "High" | "Nice to Have";
   coverage: "Missing" | "Weak";
+};
+
+export type AtsPillarId = "hardSkills" | "experienceProof" | "roleFit" | "titleMatch" | "impact" | "hygiene";
+export type AtsPillar = { id: AtsPillarId; label: string; weight: number; score: number; detail: string };
+export type AtsHygieneCheck = { label: string; status: "pass" | "warn"; detail: string };
+export type AtsAudit = {
+  totalScore: number;
+  pillars: AtsPillar[];
+  hygieneChecks: AtsHygieneCheck[];
+  knockoutAlerts: string[];
+  matchedKeywords: MatchedKeyword[];
+  missingKeywords: MissingKeyword[];
 };
 
 export type TailorRequest = {
@@ -43,6 +55,8 @@ export type TailoredText = {
 export type TailoredBullet = TailoredText & { confidence: "high" | "medium" };
 
 export type TailoredResumeResult = {
+  baselineAudit?: AtsAudit;
+  projectedAudit?: AtsAudit;
   baselineScore: number;
   projectedScore: number;
   newlyCoveredKeywords: string[];
