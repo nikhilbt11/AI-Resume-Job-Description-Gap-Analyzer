@@ -5,6 +5,8 @@ export interface AccountUser {
   name: string;
   email: string;
   credits: number;
+  avatarUrl?: string;
+  freeTrialCapped?: true;
   bypassLimit?: true;
 }
 

@@ -99,6 +99,7 @@ JSON responses use the envelope `{ success: boolean, message: string, data?: unk
 | Implemented | `POST /api/tailor` | JSON with the original `scanId`, `chunks`, `jdSummary`, `matchedKeywords`, and `missingKeywords` | Structured resume, evidence, projected score, and optional saved scan ID and live credits |
 | Implemented | `POST /api/auth/register` | JSON name, email, and password | Bearer token and new user profile with three credits |
 | Implemented | `POST /api/auth/login` | JSON email and password | Bearer token and user profile |
+| Implemented | `POST /api/auth/google` | JSON Google ID token and existing account password when linking | Bearer token, wallet balance, and profile avatar when available |
 | Implemented | `GET /api/auth/me` | Account bearer token | User profile and live credit balance |
 | Implemented | `GET /api/scans` | Account bearer token | Owner's completed scans, newest first |
 | Implemented | `GET /api/scans/:id` | Account bearer token | Full analysis, tailored resume, and saved review |
@@ -135,6 +136,10 @@ The Part 4 preview and download requests use the same finalized payload derived 
 | Transactions | Owner, unique Razorpay order ID, unique payment ID when present, amount in INR, credits, status, and creation time |
 
 A completed tailoring result is staged before the wallet debit. The conditional wallet update decrements the balance and records a receipt in the same MongoDB write. Retrying a scan or opening history can recover a result whose receipt was written before the scan was marked complete. Deleting a scan removes its saved content. Accounts use 24-hour bearer tokens and browser logout clears the local session.
+
+Registration blocks known disposable email domains. Gmail and Googlemail aliases share one canonical mailbox. Startup backfills historical mailboxes for uniqueness and preserves existing login addresses and balances. New welcome grants reserve one of two slots per IP key and, when supplied, one of two slots per browser device ID. MongoDB enforces both reservations during the account insert. An IPv6 address uses its /56 subnet as the IP key. An exhausted slot set still permits a zero-credit account. The browser identifier comes from local storage, and the IP check also applies when that identifier is unavailable.
+
+Google Sign-In verifies the ID token and its audience server-side and identifies returning users by Google subject. Linking an existing password account requires proof of control of that account. A linked account keeps its local password, balance, and history. New Google accounts use the same welcome-credit limits as email registration.
 
 Razorpay fulfillment binds its captured payment ID to the original local order. A unique index prevents one payment from being reused for another order. Both confirmation paths update the wallet and record the order’s grant receipt in one conditional write on the User document. They then mark the Transaction paid. If a process stops between those writes, the next confirmation finishes the history update using the existing receipt.
 

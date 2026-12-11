@@ -12,7 +12,9 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "test:payments": "npm run build && node --test test/payments.test.mjs",
-    "test:ats": "npm run build && node --test test/ats-audit.test.mjs"
+    "test:ats": "npm run build && node --test test/ats-audit.test.mjs",
+    "test:signup": "npm run build && node --test test/signup-protection.test.mjs",
+    "test:google": "npm run build && node --test test/google-auth.test.mjs"
   },
   "dependencies": {
     "@expo-google-fonts/noto-sans": "^0.4.2",
@@ -22,6 +24,7 @@
     "docx": "^9.16.2",
     "express": "^5.2.1",
     "express-rate-limit": "^8.1.0",
+    "google-auth-library": "^11.4.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.13.4",

@@ -35,6 +35,7 @@ if (!mongoUri || !jwtSecret) {
 const app = createApp(frontendUrl, {
   geminiApiKey: process.env.GEMINI_API_KEY,
   jwtSecret,
+  googleClientId: process.env.GOOGLE_CLIENT_ID?.trim(),
   trustProxyHops,
   payments: {
     keyId: process.env.RAZORPAY_KEY_ID?.trim(),

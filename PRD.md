@@ -13,7 +13,7 @@ Resume Gap is an AI resume and job description gap analyzer for applicants who w
 | Feature | Expected behavior |
 | --- | --- |
 | Guest Mode | An eligible guest gets one free scan. Show the remaining scan in the workspace and recheck eligibility on the server when submitting. |
-| Registered accounts | Grant three free credits once per account. A completed scan costs one credit. Show the balance before submission and prevent duplicate debits on retry. |
+| Registered accounts | Eligible signups receive three welcome credits. Registration caps welcome grants at two per IP key and browser device ID. A completed scan costs one credit. Show the balance before submission and prevent duplicate debits on retry. |
 | Scan history | Let signed-in users reopen a completed analysis, resume their saved review, export their draft, or delete the saved scan. |
 | RAG keyword gap analysis | Retrieve relevant resume passages for each job requirement using semantic matching. Report an estimated ATS alignment score and highlight terms missing or weakly supported by the resume. Link supported claims to the source passages. |
 | Bullet rewriting | Suggest clearer wording using the applicant's source experience. Preserve employers, roles, dates, skills, credentials, responsibilities, and metrics supported by the resume. Flag unsupported requirements for review and show before-and-after bullets with source references. |

@@ -2,7 +2,9 @@
   "name": "resume-gap-web",
   "version": "0.1.0",
   "private": true,
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "next dev --port 3000",
     "build": "next build",
@@ -10,6 +12,7 @@
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@react-oauth/google": "^0.13.5",
     "next": "^16.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

@@ -35,6 +35,8 @@
 
 ## 4. Configure the webhook and verify the release
 
+To enable Google Sign-In, create a Google OAuth client of type **Web application**. Add the exact frontend origins (for example, `http://localhost:3000` and the production Vercel origin) under **Authorized JavaScript origins**. Set the same client ID as `GOOGLE_CLIENT_ID` on Railway and `NEXT_PUBLIC_GOOGLE_CLIENT_ID` on Vercel. Redeploy both services after changing these values. The popup flow uses the client ID. [Google Identity Services setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
+
 1. In Razorpay Test Mode, add `https://<railway-domain>/api/payments/webhook`. Choose `payment.captured`, enter the same secret stored as `RAZORPAY_WEBHOOK_SECRET`, and enable the endpoint. [Razorpay webhook validation and testing](https://razorpay.com/docs/webhooks/validate-test/)
 2. From the deployed site, verify guest eligibility, registration, scan credit debits, reopening a saved scan, and both exports. On a small screen, check the workspace, diff, and pricing dialog.
 3. Buy a Test Mode pack. Confirm the navbar and Billing History update. Redeliver the capture event and check that the balance stays the same. Test a dismissed checkout and a captured payment with the application tab closed.

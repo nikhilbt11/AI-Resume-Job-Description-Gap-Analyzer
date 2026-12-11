@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { GoogleLogin, useGoogleOAuth } from "@react-oauth/google";
 import type { AccountSession, SavedScan, ScanListItem } from "../../shared/account.js";
-import { authenticate, deleteScan, getScan, listScans } from "../lib/account";
-import { ApiError } from "../lib/api";
+import { authenticate, authenticateWithGoogle, deleteScan, getScan, listScans } from "../lib/account";
+import { ApiError, errorMessage } from "../lib/api";
 import { BrandMark } from "./brand";
+import { googleSignInEnabled, useGoogleScriptFailure } from "./google-auth-provider";
 
 export function Panel({ title, onClose, children, suspended = false, className }: {
   title: string; onClose: () => void; children: ReactNode; suspended?: boolean; className?: string;
@@ -29,6 +31,15 @@ export function Panel({ title, onClose, children, suspended = false, className }
   );
 }
 
+function GoogleOption({ onCredential, onError }: { onCredential: (credential: string) => void; onError: () => void }) {
+  const { scriptLoadedSuccessfully } = useGoogleOAuth();
+  const failed = useGoogleScriptFailure();
+  if (failed) return <p className="account-error" role="status">Google Sign-In could not load. You can continue with email.</p>;
+  if (!scriptLoadedSuccessfully) return <p className="auth-message" role="status">Loading Google Sign-In…</p>;
+  return <GoogleLogin text="continue_with" shape="rectangular" width="240" use_fedcm_for_button
+    onSuccess={({ credential }) => { if (credential) onCredential(credential); else onError(); }} onError={onError} />;
+}
+
 export function AuthPanel({ initialMode, onClose, onSignIn, guestLimit }: {
   guestLimit: boolean; initialMode: "login" | "register"; onClose: () => void; onSignIn: (session: AccountSession) => void;
 }) {
@@ -36,30 +47,60 @@ export function AuthPanel({ initialMode, onClose, onSignIn, guestLimit }: {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [linkRequired, setLinkRequired] = useState(false);
+  const credential = useRef<string | null>(null);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function runSignIn(run: (signal: AbortSignal) => Promise<AccountSession>) {
     if (active.current) return;
-    const fields = new FormData(event.currentTarget);
     const controller = new AbortController();
     active.current = controller;
     setError("");
     setPending(true);
     try {
-      const session = await authenticate(mode, {
-        name: mode === "register" ? String(fields.get("name") ?? "") : undefined,
-        email: String(fields.get("email") ?? ""),
-        password: String(fields.get("password") ?? ""),
-      }, controller.signal);
+      const session = await run(controller.signal);
       if (!controller.signal.aborted) onSignIn(session);
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Sign-in failed.");
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && failure.code === "GOOGLE_LINK_CONFIRMATION") {
+        setShowPassword(false);
+        setLinkRequired(true);
+      }
+      setError(errorMessage(failure, "Sign-in failed."));
     } finally {
       active.current = null;
       if (!controller.signal.aborted) setPending(false);
     }
+  }
+
+  function changeMode(next: "login" | "register") {
+    credential.current = null;
+    setLinkRequired(false);
+    setMode(next);
+    setError("");
+    setShowPassword(false);
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const password = String(fields.get("password") ?? "");
+    const idToken = credential.current;
+    if (linkRequired && idToken) {
+      void runSignIn((signal) => authenticateWithGoogle(idToken, signal, password));
+    } else {
+      void runSignIn((signal) => authenticate(mode, {
+        name: mode === "register" ? String(fields.get("name") ?? "") : undefined,
+        email: String(fields.get("email") ?? ""), password,
+      }, signal));
+    }
+  }
+
+  function googleSignIn(idToken: string) {
+    if (active.current) return;
+    credential.current = idToken;
+    void runSignIn((signal) => authenticateWithGoogle(idToken, signal));
   }
 
   return (
@@ -79,17 +120,25 @@ export function AuthPanel({ initialMode, onClose, onSignIn, guestLimit }: {
           {guestLimit && <p className="auth-message">Sign up free to get 3 more resume tailoring credits!</p>}
           <div className="review-controls" role="group" aria-label="Account action">
             <button className="review-button" type="button" aria-pressed={mode === "login"} disabled={pending}
-              onClick={() => { setMode("login"); setError(""); setShowPassword(false); }}>Login</button>
+              onClick={() => changeMode("login")}>Login</button>
             <button className="review-button" type="button" aria-pressed={mode === "register"} disabled={pending}
-              onClick={() => { setMode("register"); setError(""); setShowPassword(false); }}>Register</button>
+              onClick={() => changeMode("register")}>Register</button>
           </div>
+          {googleSignInEnabled && !linkRequired && (
+            <>
+              <div className="google-option" inert={pending}>
+                <GoogleOption onCredential={googleSignIn} onError={() => setError("Google sign-in could not complete. Try again or continue with email.")} />
+              </div>
+              <p className="auth-divider">or continue with email</p>
+            </>
+          )}
           <form className="account-form" aria-busy={pending} onSubmit={submit}>
-            {mode === "register" && <label>Name<input name="name" autoComplete="name" maxLength={120} required /></label>}
-            <label>Email<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
-            <label htmlFor="account-password">Password</label>
+            {!linkRequired && mode === "register" && <label>Name<input name="name" autoComplete="name" maxLength={120} required /></label>}
+            {!linkRequired && <label>Email<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>}
+            <label htmlFor="account-password">{linkRequired ? "Existing ResumeGap password" : "Password"}</label>
             <div className="password-field">
-              <input key={mode} id="account-password" name="password" type={showPassword ? "text" : "password"}
-                autoComplete={mode === "register" ? "new-password" : "current-password"}
+              <input key={linkRequired ? "link" : mode} id="account-password" name="password" type={showPassword ? "text" : "password"}
+                autoComplete={!linkRequired && mode === "register" ? "new-password" : "current-password"}
                 minLength={8} maxLength={72} aria-describedby={error ? "account-form-error" : undefined} required />
               <button type="button" className="text-action" onClick={() => setShowPassword(!showPassword)}>
                 {showPassword ? "Hide" : "Show"}
@@ -98,9 +147,10 @@ export function AuthPanel({ initialMode, onClose, onSignIn, guestLimit }: {
             {error && <p id="account-form-error" className="account-error" role="alert">{error}</p>}
             <button className="primary" type="submit" disabled={pending}>
               {pending && <span className="export-spinner" aria-hidden="true" />}
-              {pending ? "Please wait…" : mode === "register" ? "Create Account · 3 Free Credits" : "Sign In"}
+              {pending ? "Please wait…" : linkRequired ? "Link Google and sign in" : mode === "register" ? "Create Account · 3 Free Credits" : "Sign In"}
             </button>
           </form>
+          {linkRequired && <button className="text-action" type="button" disabled={pending} onClick={() => changeMode("login")}>Back to sign-in options</button>}
         </div>
       </div>
     </Panel>

@@ -4,12 +4,26 @@ import { isAnalysisResult, isRecord } from "./analysis";
 import { isTailoredResumeResult } from "./tailor";
 
 export const sessionKey = "resume-gap.account-token";
+export const freeTrialLimitMessage = "Free trial credits already claimed on this device. Purchase a credit pack to continue.";
+const deviceKey = "resume-gap.signup-device";
 const reviewWrites = new Map<string, { pending: SavedReview | undefined; done: Promise<void> }>();
 
 function isUser(value: unknown): value is AccountUser {
   return isRecord(value) && typeof value.id === "string" && typeof value.name === "string" &&
     typeof value.email === "string" && typeof value.credits === "number" && Number.isInteger(value.credits) &&
-    value.credits >= 0 && (value.bypassLimit === undefined || value.bypassLimit === true);
+    value.credits >= 0 && (value.bypassLimit === undefined || value.bypassLimit === true) &&
+    (value.freeTrialCapped === undefined || value.freeTrialCapped === true) &&
+    (value.avatarUrl === undefined || typeof value.avatarUrl === "string");
+}
+
+function signupDevice() {
+  try {
+    const deviceId = window.localStorage.getItem(deviceKey) || window.crypto.randomUUID();
+    window.localStorage.setItem(deviceKey, deviceId);
+    return deviceId;
+  } catch {
+    return undefined;
+  }
 }
 
 function isScanItem(value: unknown): value is ScanListItem {
@@ -35,14 +49,24 @@ function authorized(token: string) {
   return { Authorization: "Bearer " + token };
 }
 
-export async function authenticate(
-  mode: "login" | "register", input: { email: string; password: string; name?: string }, signal: AbortSignal,
-): Promise<AccountSession> {
+async function authenticateRequest(mode: "login" | "register" | "google", input: object, signal: AbortSignal): Promise<AccountSession> {
+  const deviceId = mode === "login" ? undefined : signupDevice();
   const data = await request("/api/auth/" + mode, signal, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+    method: "POST", headers: { "Content-Type": "application/json", ...(deviceId ? { "X-Device-Id": deviceId } : {}) },
+    body: JSON.stringify(input),
   });
   if (!isRecord(data) || typeof data.token !== "string" || !isUser(data.user)) throw new Error("Unexpected sign-in response.");
   return { token: data.token, user: data.user };
+}
+
+export function authenticate(
+  mode: "login" | "register", input: { email: string; password: string; name?: string }, signal: AbortSignal,
+) {
+  return authenticateRequest(mode, input, signal);
+}
+
+export function authenticateWithGoogle(idToken: string, signal: AbortSignal, password?: string) {
+  return authenticateRequest("google", { idToken, password }, signal);
 }
 
 export async function currentUser(token: string, signal: AbortSignal): Promise<AccountUser> {

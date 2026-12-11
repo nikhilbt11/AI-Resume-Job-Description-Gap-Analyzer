@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AccountSession } from "../../shared/account.js";
 import type { CheckoutProof, CreditPack, Purchase } from "../../shared/payments.js";
-import { currentUser } from "../lib/account";
+import { currentUser, freeTrialLimitMessage } from "../lib/account";
 import { errorMessage } from "../lib/api";
 import { createOrder, getPacks, getPurchases, loadCheckout, verifyPayment } from "../lib/payments";
 import { Panel } from "./account-panels";
@@ -155,6 +155,7 @@ export function CreditPacks({ account, onClose, onSignIn, onBalance, onPurchased
 
   return (
     <Panel title="Credit packs" className="pricing-panel" suspended={phase === "checkout"} onClose={() => { if (!phase) onClose(); }}>
+      {account?.user.freeTrialCapped && account.user.credits === 0 && <ErrorBanner message={freeTrialLimitMessage} />}
       <p>1 Credit = 1 Full Resume Gap Analysis + AI Tailoring + Unlimited PDF/DOCX Exports</p>
       <div className="review-controls" role="group" aria-label="Billing view">
         <button className="review-button" type="button" aria-pressed={tab === "packs"} disabled={!!phase} onClick={() => setTab("packs")}>Credit Packs</button>

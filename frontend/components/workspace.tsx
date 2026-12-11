@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AccountSession, SavedScan, TailorCompletion } from "../../shared/account.js";
-import { currentUser, sessionKey } from "../lib/account";
+import { currentUser, freeTrialLimitMessage, sessionKey } from "../lib/account";
 import { ApiError, checkGuest, checkHealth, errorMessage, submitAnalysis, type GuestSession } from "../lib/api";
 import type { AnalysisResult, AnalysisStage } from "../lib/analysis";
 import { AuthPanel, HistoryPanel } from "./account-panels";
@@ -135,6 +135,7 @@ export function Workspace() {
   const jdText = description.trim();
   const validDescription = jdText.length >= minDescription && jdText.length <= maxDescription;
   const hasCredit = Boolean(account && (account.user.credits > 0 || account.user.bypassLimit));
+  const trialCapped = !!account?.user.freeTrialCapped && account.user.credits === 0;
   const ready = Boolean(file && validDescription && connection === "online" && !restoring &&
     (account ? hasCredit : session?.scansRemaining === 1) && !stage);
   const statusLabel = {
@@ -147,7 +148,8 @@ export function Workspace() {
     : guestUnavailable ? "Guest Mode: Availability unknown" : "Guest Mode: Checking availability";
 
   let actionHint = "Add a PDF and a job description of at least 50 characters.";
-  if (account && !hasCredit) actionHint = "You need one credit to complete a scan.";
+  if (trialCapped) actionHint = freeTrialLimitMessage;
+  else if (account && !hasCredit) actionHint = "You need one credit to complete a scan.";
   else if (!account && guestUnavailable) actionHint = "Guest availability could not be checked.";
   else if (!account && session?.scansRemaining === 0) actionHint = "Create an account to get 3 free credits.";
   else if (ready) actionHint = "Your resume text and job description are sent to Gemini for analysis.";
@@ -291,7 +293,13 @@ export function Workspace() {
                 <button type="button" className="sign-in" onClick={() => setDialog("credits")}>+ Buy Credits</button>
                 <button type="button" className="sign-in" onClick={() => setDialog("history")}>My Scans</button>
                 <details className="account-menu">
-                  <summary aria-label="Account menu">{Array.from(account.user.name.trim()).slice(0, 1).join("").toUpperCase()}</summary>
+                  <summary aria-label="Account menu">
+                    {Array.from(account.user.name.trim()).slice(0, 1).join("").toUpperCase()}
+                    {account.user.avatarUrl && (
+                      <img key={account.user.avatarUrl} src={account.user.avatarUrl} alt="" className="account-avatar"
+                        width={32} height={32} referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.hidden = true; }} />
+                    )}
+                  </summary>
                   <div><strong>{account.user.name}</strong><p>{account.user.email}</p><button type="button" className="text-action" onClick={signOut}>Logout</button></div>
                 </details>
               </>
@@ -374,10 +382,10 @@ export function Workspace() {
               </button>
               {error && <ErrorBanner message={error} onRetry={ready ? analyze : undefined} />}
               {connection === "offline" && <ErrorBanner message="The analysis API is offline." onRetry={retryConnection} />}
-              {account && !hasCredit && (
+              {account && (!hasCredit || trialCapped) && (
                 <button className="text-action mt-2" type="button" onClick={() => setDialog("credits")}>Buy credits to continue</button>
               )}
-              {!stage && <p className="mt-2.5 text-center text-xs text-[var(--muted)]">{actionHint}</p>}
+              {!stage && <p className="mt-2.5 text-center text-xs text-[var(--muted)]" role={trialCapped ? "status" : undefined}>{actionHint}</p>}
             </div>
           </section>
 

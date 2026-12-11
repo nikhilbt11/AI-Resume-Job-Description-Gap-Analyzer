@@ -17,6 +17,7 @@ type Health = { status: "ok"; uptime: number; timestamp: string };
 export function createApp(frontendUrl: string, options: {
   geminiApiKey?: string;
   jwtSecret?: string;
+  googleClientId?: string;
   bypassGuestLimit?: boolean;
   payments?: PaymentConfig;
   trustProxyHops?: number;
@@ -36,7 +37,7 @@ export function createApp(frontendUrl: string, options: {
   app.use("/api/export", createExportRouter());
   app.use("/api/scans", createScansRouter(auth));
   app.use(express.json({ limit: "8kb" }));
-  app.use("/api/auth", createAuthRouter(auth, bypass));
+  app.use("/api/auth", createAuthRouter(auth, bypass, options.googleClientId));
 
   app.get("/api/health", (_request, response) => {
     response.set("Cache-Control", "no-store").json({
