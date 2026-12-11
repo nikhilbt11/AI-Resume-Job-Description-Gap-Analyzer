@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { createApp } from "./app";
+import { createApp } from "./app.js";
 
 if (existsSync(".env")) process.loadEnvFile();
 
@@ -10,6 +10,11 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 const frontendUrl = new URL(process.env.FRONTEND_URL ?? "http://localhost:3000").origin;
 
-createApp(frontendUrl).listen(port, () => {
+const app = createApp(frontendUrl, {
+  geminiApiKey: process.env.GEMINI_API_KEY,
+  bypassGuestLimit: process.env.NODE_ENV !== "production" && process.env.DEV_BYPASS_LIMIT === "true",
+});
+
+app.listen(port, () => {
   console.log(`Resume Gap API listening on http://localhost:${port}`);
 });

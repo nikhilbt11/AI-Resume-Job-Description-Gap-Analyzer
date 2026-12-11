@@ -1,0 +1,87 @@
+import { json, Router } from "express";
+import type { Request } from "express";
+import { rateLimit } from "express-rate-limit";
+import type { TailoredResumeResult, TailorRequest } from "../../../shared/tailor.js";
+import { HttpError, type ApiResponse } from "../api.js";
+import type { ScanRegistry } from "../scan-registry.js";
+import { createTailorService } from "../services/tailor.service.js";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function records(value: unknown, max: number, valid: (item: Record<string, unknown>) => boolean) {
+  return Array.isArray(value) && value.length <= max &&
+    value.every((item: unknown) => isRecord(item) && valid(item));
+}
+
+function text(value: unknown, max: number): value is string {
+  return typeof value === "string" && Boolean(value.trim()) && value.length <= max;
+}
+
+function requirements(value: unknown) {
+  return Array.isArray(value) && value.length <= 12 && value.every((item: unknown) => text(item, 240));
+}
+
+function validate(body: unknown): asserts body is TailorRequest {
+  if (!isRecord(body) || typeof body.scanId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.scanId)) {
+    throw new HttpError(400, "scanId must be the UUID returned by analysis.");
+  }
+  if (!Array.isArray(body.chunks) || !body.chunks.length || !records(body.chunks, 64, ({ id, section, content }) =>
+    text(id, 40) && text(section, 80) && text(content, 850))) {
+    throw new HttpError(400, "chunks must contain the original resume chunks with id, section and content.");
+  }
+  if (!isRecord(body.jdSummary) || !requirements(body.jdSummary.requiredSkills) || !requirements(body.jdSummary.preferredSkills) ||
+      !requirements(body.jdSummary.domainKeywords) || !requirements(body.jdSummary.keyResponsibilities)) {
+    throw new HttpError(400, "jdSummary must include requiredSkills, preferredSkills, keyResponsibilities and domainKeywords arrays.");
+  }
+  if (!records(body.missingKeywords, 48, ({ keyword, priority, coverage }) =>
+    text(keyword, 240) && (priority === "High" || priority === "Nice to Have") && (coverage === "Missing" || coverage === "Weak"))) {
+    throw new HttpError(400, "missingKeywords must be the original array of keyword, priority and coverage values.");
+  }
+  if (!records(body.matchedKeywords, 48, ({ keyword, chunkId, matchedSection, similarity, matchType }) =>
+    text(keyword, 240) && text(chunkId, 40) && text(matchedSection, 80) && typeof similarity === "number" &&
+    similarity >= -1 && similarity <= 1 && (matchType === "Exact" || matchType === "Semantic"))) {
+    throw new HttpError(400, "matchedKeywords must be the original array of matched terms and their evidence.");
+  }
+}
+
+export function createTailorRouter(scans: ScanRegistry, geminiApiKey: string | undefined) {
+  const router = Router();
+  const tailor = createTailorService(geminiApiKey);
+  const requests = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 15,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler: (_request, _response, next) => next(new HttpError(429, "Too many tailoring requests. Try again later.")),
+  });
+
+  router.post("/", requests, json({ limit: "512kb" }), async (
+    request: Request<Record<string, never>, unknown, unknown>,
+    response,
+  ) => {
+    if (!request.is("application/json")) throw new HttpError(415, "Send the tailoring request as application/json.");
+    const { body } = request;
+    validate(body);
+
+    const { baselineScore, release } = scans.reserve(body);
+    const controller = new AbortController();
+    const onClose = () => controller.abort();
+    response.once("close", onClose);
+    try {
+      const data = await tailor(body, baselineScore, controller.signal);
+      if (!response.destroyed) {
+        response.set("Cache-Control", "no-store").json({
+          success: true, message: "Tailored resume ready for review.", data,
+        } satisfies ApiResponse<TailoredResumeResult>);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      response.off("close", onClose);
+      release();
+    }
+  });
+  return router;
+}

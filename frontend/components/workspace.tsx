@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { checkGuest, checkHealth } from "../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { checkGuest, checkHealth, submitAnalysis, type GuestSession } from "../lib/api";
+import type { AnalysisResult, AnalysisStage } from "../lib/analysis";
+import { TailorWorkspace } from "./tailor-workspace";
 import { ResumeUpload } from "./resume-upload";
 
 const sampleJd = `Frontend Engineer
@@ -11,14 +13,16 @@ Help build accessible web experiences for a growing SaaS product. You’ll devel
 We’re looking for experience with React, TypeScript, Next.js, responsive layouts, REST APIs, Git, and automated testing. Familiarity with Tailwind CSS and accessibility testing is a plus.`;
 
 type Connection = "checking" | "online" | "offline";
-type Guest = "checking" | "unavailable" | 0 | 1;
+type Guest = "checking" | "unavailable" | GuestSession;
+type Stage = "uploading" | AnalysisStage;
 
-const guestLabel: Record<Guest, string> = {
-  1: "Guest Mode: 1 Free Scan Available",
-  0: "Guest Mode: 0 Free Scans Available",
-  checking: "Guest Mode: Checking availability",
-  unavailable: "Guest Mode: Availability unknown",
-};
+const stages = [
+  ["extracting", "Extracting PDF text..."],
+  ["embedding", "Generating vector embeddings..."],
+  ["scoring", "Calculating ATS keyword gap..."],
+] as const;
+const minDescription = 50;
+const maxDescription = 20_000;
 
 export function Workspace() {
   const [file, setFile] = useState<File | null>(null);
@@ -26,7 +30,13 @@ export function Workspace() {
   const [connection, setConnection] = useState<Connection>("checking");
   const [guest, setGuest] = useState<Guest>("checking");
   const [retry, setRetry] = useState(0);
-  const [showReadyMessage, setShowReadyMessage] = useState(false);
+  const [guestRefresh, setGuestRefresh] = useState(0);
+  const [stage, setStage] = useState<Stage | null>(null);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const activeRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => activeRequest.current?.abort(), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -54,26 +64,59 @@ export function Workspace() {
     if (connection !== "online") return;
     const controller = new AbortController();
     void checkGuest(controller.signal)
-      .then((remaining) => {
-        if (!controller.signal.aborted) setGuest(remaining);
+      .then((session) => {
+        if (!controller.signal.aborted) setGuest(session);
       })
       .catch(() => {
         if (!controller.signal.aborted) setGuest("unavailable");
       });
     return () => controller.abort();
-  }, [connection, retry]);
+  }, [connection, retry, guestRefresh]);
 
-  const guestStatus = connection === "online" ? guest : connection === "offline" ? "unavailable" : "checking";
-  const ready = !!file && !!description.trim() && guestStatus === 1;
+  const session = connection === "online" && typeof guest === "object" ? guest : null;
+  const guestUnavailable = connection === "offline" || guest === "unavailable";
+  const jdText = description.trim();
+  const validDescription = jdText.length >= minDescription && jdText.length <= maxDescription;
+  const ready = Boolean(file && validDescription && session?.scansRemaining === 1 && !stage);
   const statusLabel = {
     checking: "Checking API connection",
     online: "API connected",
     offline: "API disconnected",
   }[connection];
-  let actionHint = "Add a PDF and job description to continue.";
-  if (guestStatus === 0) actionHint = "This guest session has no free scans available.";
-  if (guestStatus === "unavailable") actionHint = "Guest availability could not be checked.";
-  if (ready) actionHint = showReadyMessage ? "Your inputs are ready. Resume analysis is coming in a later update." : "Your inputs are ready.";
+  const guestLabel = session?.bypassLimit ? "Guest Mode: Local Testing"
+    : session ? (session.scansRemaining === 1 ? "Guest Mode: 1 Free Scan Available" : "Guest Mode: 0 Free Scans Available")
+    : guestUnavailable ? "Guest Mode: Availability unknown" : "Guest Mode: Checking availability";
+
+  let actionHint = "Add a PDF and a job description of at least 50 characters.";
+  if (guestUnavailable) actionHint = "Guest availability could not be checked.";
+  else if (session?.scansRemaining === 0) actionHint = "This guest session has no free scans available.";
+  else if (ready) actionHint = "Your resume text and job description are sent to Gemini for analysis.";
+
+  async function analyze() {
+    if (!file || !session || !ready || activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    setError("");
+    setStage("uploading");
+
+    try {
+      const analysis = await submitAnalysis(file, jdText, session.guestId, controller.signal, (progress) => {
+        if (!controller.signal.aborted) setStage(progress);
+      });
+      if (!controller.signal.aborted) setResult(analysis);
+    } catch (failure) {
+      if (!controller.signal.aborted) {
+        setError(failure instanceof Error ? failure.message : "The analysis failed. Try again.");
+      }
+    } finally {
+      activeRequest.current = null;
+      if (!controller.signal.aborted) {
+        setStage(null);
+        setGuest("checking");
+        setGuestRefresh((count) => count + 1);
+      }
+    }
+  }
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -84,9 +127,9 @@ export function Workspace() {
             <span>Resume Gap</span>
           </a>
           <div className="nav-actions">
-            <span className="guest-badge" data-available={guestStatus === 1} role="status">
+            <span className="guest-badge" data-available={session?.scansRemaining === 1} role="status">
               <span className="status-dot" aria-hidden="true" />
-              {guestLabel[guestStatus]}
+              {guestLabel}
             </span>
             <button type="button" className="sign-in" disabled title="Account access is coming soon">
               Sign In / Credits
@@ -98,92 +141,109 @@ export function Workspace() {
       <main className="site-width grow">
         <section className="intro" aria-labelledby="workspace-title">
           <h1 id="workspace-title">Tailor your resume<br className="hidden sm:inline" /> to the role.</h1>
-          <p>See where your resume matches the job, what keywords you’re missing, and how to strengthen your bullets using your real experience.</p>
+          <p>See how your resume matches the job, which keywords need attention, and which sections support the match.</p>
         </section>
 
-        <div className="workspace-grid">
+        <div className="workspace-grid items-start">
           <section className="panel" aria-labelledby="input-title">
             <div className="panel-heading">
               <h2 id="input-title">Resume & job description</h2>
               <p>Add the materials you want to compare.</p>
             </div>
-            <ResumeUpload file={file} onChange={(nextFile) => {
-              setFile(nextFile);
-              setShowReadyMessage(false);
-            }} />
+            <fieldset disabled={!!stage} className="min-w-0">
+              <ResumeUpload file={file} onChange={(nextFile) => {
+                if (activeRequest.current) return;
+                setFile(nextFile);
+                setError("");
+              }} />
 
-            <div className="mt-6">
-              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                <label className="field-label" htmlFor="job-description">Job description</label>
-                <button type="button" className="text-action" onClick={() => {
-                  setDescription(sampleJd);
-                  setShowReadyMessage(false);
-                }}>
-                  Load Sample JD
-                </button>
+              <div className="mt-6">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="field-label" htmlFor="job-description">Job description</label>
+                  <button type="button" className="text-action" onClick={() => {
+                    setDescription(sampleJd);
+                    setError("");
+                  }}>
+                    Load Sample JD
+                  </button>
+                </div>
+                <textarea
+                  id="job-description"
+                  className="description"
+                  value={description}
+                  maxLength={maxDescription}
+                  placeholder="Paste the responsibilities and requirements from the job posting…"
+                  onChange={(event) => {
+                    setDescription(event.target.value);
+                    setError("");
+                  }}
+                  aria-describedby="description-count"
+                />
+                <p className="mt-1 text-right text-xs tabular-nums text-[var(--muted)]" id="description-count">
+                  {description.length} {description.length === 1 ? "character" : "characters"}
+                </p>
               </div>
-              <textarea
-                id="job-description"
-                className="description"
-                value={description}
-                placeholder="Paste the responsibilities and requirements from the job posting…"
-                onChange={(event) => {
-                  setDescription(event.target.value);
-                  setShowReadyMessage(false);
-                }}
-                aria-describedby="description-count"
-              />
-              <p className="mt-1 text-right text-xs tabular-nums text-[var(--muted)]" id="description-count">
-                {description.length} {description.length === 1 ? "character" : "characters"}
-              </p>
+            </fieldset>
+
+            <div className="mt-5">
+              <button className="primary" type="button" disabled={!ready} onClick={analyze}>
+                {stage ? "Analyzing Resume" : "Analyze & Tailor Resume"} <span aria-hidden="true">→</span>
+              </button>
+              {error && <p className="mt-3 text-sm text-[var(--danger)]" role="alert">{error}</p>}
+              {!stage && <p className="mt-2.5 text-center text-xs text-[var(--muted)]">{actionHint}</p>}
             </div>
           </section>
 
           <section className="panel result-panel" aria-labelledby="results-title">
             <div className="panel-heading">
-              <h2 id="results-title">Analysis preview</h2>
-              <p>Your results will appear here after analysis.</p>
+              <h2 id="results-title">{result ? "Resume analysis" : "Analysis preview"}</h2>
+              <p>{result ? result.roleTitle + " · Estimated alignment with this job description" : "Compare your resume against the job requirements."}</p>
             </div>
-            <div className="preview-list">
-              <div className="preview-item">
-                <div className="preview-copy">
-                  <h3>ATS Score</h3>
-                  <p>Estimated alignment with the role</p>
-                </div>
-                <span className="score" aria-label="Pending score">—<span> / 100</span></span>
+            {result && <div hidden={!!stage}><TailorWorkspace key={result.scanId} analysis={result} /></div>}
+            {stage ? (
+              <div>
+                <p className="mb-3 text-sm font-semibold" role="status">
+                  {stage === "uploading" ? "Uploading resume…" : stages.find(([key]) => key === stage)?.[1]}
+                </p>
+                <ol className="analysis-steps" aria-label="Analysis progress">
+                  {stages.map(([key, label], index) => {
+                    const current = stages.findIndex(([value]) => value === stage);
+                    return (
+                      <li key={key} data-state={index < current ? "complete" : index === current ? "active" : "pending"}
+                        aria-current={index === current ? "step" : undefined}>
+                        <span aria-hidden="true">{index < current ? "✓" : index + 1}</span>{label}
+                      </li>
+                    );
+                  })}
+                </ol>
               </div>
-              <div className="preview-item">
-                <div className="preview-copy">
-                  <h3>Missing Keywords</h3>
-                  <p>Terms from the job description to review</p>
+            ) : !result ? (
+              <div className="preview-list">
+                <div className="preview-item">
+                  <div className="preview-copy"><h3>Baseline ATS Score</h3><p>Estimated alignment with the role</p></div>
+                  <span className="score" aria-label="Pending score">—<span> / 100</span></span>
                 </div>
-                <div className="preview-chips" aria-hidden="true"><span /><span /></div>
-              </div>
-              <div className="preview-item">
-                <div className="preview-copy">
-                  <h3>Rewritten Bullets</h3>
-                  <p>Suggestions grounded in your experience</p>
+                <div className="preview-item">
+                  <div className="preview-copy"><h3>Matched &amp; Missing Keywords</h3><p>Supported terms and gaps to review</p></div>
+                  <div className="preview-chips" aria-hidden="true"><span /><span /></div>
                 </div>
-                <div className="preview-lines" aria-hidden="true"><span /><span /></div>
+                <div className="preview-item">
+                  <div className="preview-copy"><h3>Parsed Resume Sections</h3><p>Evidence from your uploaded resume</p></div>
+                  <div className="preview-lines" aria-hidden="true"><span /><span /></div>
+                </div>
               </div>
-            </div>
-            <div className="mt-auto pt-5">
-              <button className="primary" type="button" disabled={!ready} onClick={() => setShowReadyMessage(true)}>
-                Analyze & Tailor Resume <span aria-hidden="true">→</span>
-              </button>
-              <p className="mt-2.5 text-center text-xs text-[var(--muted)]" role="status">{actionHint}</p>
-            </div>
+            ) : null}
           </section>
         </div>
       </main>
 
       <footer className="site-width footer">
-        <p>Your resume stays in this browser while you prepare your inputs.</p>
+        <p>Your resume is uploaded only when you start a scan.</p>
         <div className="flex items-center gap-2.5">
           <p className="api-status" data-connection={connection} role="status">
             <span className="status-dot" aria-hidden="true" />{statusLabel}
           </p>
-          {guestStatus === "unavailable" && (
+          {guestUnavailable && (
             <button type="button" className="text-action" onClick={() => {
               setConnection("checking");
               setGuest("checking");

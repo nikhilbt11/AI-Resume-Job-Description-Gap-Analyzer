@@ -1,0 +1,58 @@
+export type ResumeChunk = { id: string; section: string; content: string };
+
+export type JdSummary = {
+  requiredSkills: string[];
+  preferredSkills: string[];
+  keyResponsibilities: string[];
+  domainKeywords: string[];
+};
+
+export type MatchedKeyword = {
+  keyword: string;
+  matchedSection: string;
+  chunkId: string;
+  similarity: number;
+  matchType: "Exact" | "Semantic";
+};
+
+export type MissingKeyword = {
+  keyword: string;
+  priority: "High" | "Nice to Have";
+  coverage: "Missing" | "Weak";
+};
+
+export type TailorRequest = {
+  scanId: string;
+  chunks: ResumeChunk[];
+  jdSummary: JdSummary;
+  missingKeywords: MissingKeyword[];
+  matchedKeywords: MatchedKeyword[];
+};
+
+export type SourceRange = { chunkId: string; start: number; end: number };
+
+export type TailoredText = {
+  id: string;
+  original: string;
+  rewritten: string;
+  reason: string;
+  keywordsAdded: string[];
+  source: SourceRange | null;
+};
+
+export type TailoredBullet = TailoredText & { confidence: "high" | "medium" };
+
+export type TailoredResumeResult = {
+  baselineScore: number;
+  projectedScore: number;
+  newlyCoveredKeywords: string[];
+  contactInfo: { name: string; email: string; phone: string; location: string; links: string[] };
+  summary: TailoredText;
+  experience: { id: string; role: string; company: string; duration: string; bullets: TailoredBullet[] }[];
+  projects: { id: string; name: string; techStack: string[]; bullets: TailoredBullet[] }[];
+  skills: {
+    originalCategories: { category: string; items: string[] }[];
+    suggestedAdditions: string[];
+    evidence: { keyword: string; quote: string; source: SourceRange }[];
+  };
+};

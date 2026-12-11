@@ -19,7 +19,7 @@ Resume Gap is an AI resume and job description gap analyzer for applicants who w
 | PDF and DOCX export | Export user-approved edits with selectable text, standard headings, and a clean single-column layout. Preserve the applicant's contact and experience details. |
 | Razorpay credit packs | Let signed-in users buy additional credits. Grant credits after verified payment and record each purchase once. |
 
-An ATS score is an estimate of alignment with the supplied job description. Users decide which suggestions to accept. Resume text and job descriptions may contain personal information, so later parts must define retention and deletion behavior before enabling storage or analysis.
+An ATS score is an estimate of alignment with the supplied job description. Users decide which suggestions to accept. Part 2 sends job descriptions and extracted resume passages to Gemini when users start a scan. The app processes PDFs and scan results in memory. Future storage features require a retention and deletion policy for resume and job description data.
 
 ## Part 1 acceptance criteria
 

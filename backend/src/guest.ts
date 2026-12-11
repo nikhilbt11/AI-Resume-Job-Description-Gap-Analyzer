@@ -1,16 +1,89 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
-import { HttpError, type ApiResponse } from "./api";
+import { HttpError, type ApiResponse } from "./api.js";
 
-type GuestSession = { guestId: string; scansRemaining: 0 | 1 };
+type GuestSession = { guestId: string; scansRemaining: 0 | 1; bypassLimit?: true };
+type Slot = {
+  guestId: string;
+  ipKey: string;
+  expiresAt: number;
+  state: "available" | "reserved" | "used";
+};
+
 const guestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const eligibilityWindow = 24 * 60 * 60 * 1000;
 
-export function createGuestRouter() {
-  const router = Router();
-  const slots = new Map<string, { guestId: string; expiresAt: number }>();
+export function readGuestId(body: unknown) {
+  if (!body || typeof body !== "object" || !("guestId" in body) ||
+      typeof body.guestId !== "string" || !guestIdPattern.test(body.guestId)) {
+    throw new HttpError(400, "guestId must be a version 4 UUID.");
+  }
+  return body.guestId.toLowerCase();
+}
+
+export function createGuestQuota(bypassLimit: boolean) {
+  const byIp = new Map<string, Slot>();
+  const byGuest = new Map<string, Slot>();
   let nextCleanup = 0;
+
+  function expire(slot: Slot | undefined, now: number) {
+    if (slot && slot.expiresAt <= now && slot.state !== "reserved") {
+      byIp.delete(slot.ipKey);
+      byGuest.delete(slot.guestId);
+    }
+  }
+
+  function slotFor(guestId: string, ip: string | undefined) {
+    if (!ip) throw new HttpError(503, "Could not establish guest eligibility. Try again later.");
+    const ipKey = ipKeyGenerator(ip);
+    const now = Date.now();
+    if (now >= nextCleanup) {
+      for (const slot of byIp.values()) expire(slot, now);
+      nextCleanup = now + 60_000;
+    }
+
+    expire(byIp.get(ipKey), now);
+    expire(byGuest.get(guestId), now);
+    const existing = byIp.get(ipKey);
+    if (existing) return existing.guestId === guestId ? existing : undefined;
+    if (byGuest.has(guestId)) return undefined;
+
+    const slot: Slot = { guestId, ipKey, expiresAt: now + eligibilityWindow, state: "available" };
+    byIp.set(ipKey, slot);
+    byGuest.set(guestId, slot);
+    return slot;
+  }
+
+  return {
+    session(guestId: string, ip: string | undefined): GuestSession {
+      if (bypassLimit) return { guestId, scansRemaining: 1, bypassLimit: true };
+      const scansRemaining = slotFor(guestId, ip)?.state === "available" ? 1 : 0;
+      return { guestId, scansRemaining };
+    },
+    reserve(guestId: string, ip: string | undefined): (completed: boolean) => void {
+      if (bypassLimit) return () => {};
+      const slot = slotFor(guestId, ip);
+      if (slot?.state === "reserved") {
+        throw new HttpError(409, "A scan is already in progress for this guest.");
+      }
+      if (!slot || slot.state === "used") {
+        throw new HttpError(429, "This guest session has no free scans available.");
+      }
+      slot.state = "reserved";
+      return (completed) => {
+        slot.state = completed ? "used" : "available";
+        // A scan spanning expiry still uses the slot for a full window.
+        if (completed && slot.expiresAt <= Date.now()) slot.expiresAt = Date.now() + eligibilityWindow;
+      };
+    },
+  };
+}
+
+export type GuestQuota = ReturnType<typeof createGuestQuota>;
+
+export function createGuestRouter(quota: GuestQuota) {
+  const router = Router();
 
   const sessionRequests = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -26,35 +99,10 @@ export function createGuestRouter() {
     request: Request<Record<string, never>, ApiResponse<GuestSession>, unknown>,
     response: Response<ApiResponse<GuestSession>>,
   ) => {
-    const body = request.body;
-    if (!body || typeof body !== "object" || !("guestId" in body) ||
-        typeof body.guestId !== "string" || !guestIdPattern.test(body.guestId)) {
-      throw new HttpError(400, "guestId must be a version 4 UUID.");
-    }
-    if (!request.ip) {
-      throw new HttpError(503, "Could not establish guest eligibility. Try again later.");
-    }
-
-    const guestId = body.guestId.toLowerCase();
-    const ipKey = ipKeyGenerator(request.ip);
-    const now = Date.now();
-    if (now >= nextCleanup) {
-      for (const [key, slot] of slots) {
-        if (slot.expiresAt <= now) slots.delete(key);
-      }
-      nextCleanup = now + 60 * 1000;
-    }
-
-    let slot = slots.get(ipKey);
-    if (!slot || slot.expiresAt <= now) {
-      slot = { guestId, expiresAt: now + eligibilityWindow };
-      slots.set(ipKey, slot);
-    }
-
     response.set("Cache-Control", "no-store").json({
       success: true,
       message: "Guest session checked.",
-      data: { guestId, scansRemaining: slot.guestId === guestId ? 1 : 0 },
+      data: quota.session(readGuestId(request.body), request.ip),
     });
   });
 
