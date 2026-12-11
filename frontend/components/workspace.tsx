@@ -5,10 +5,15 @@ import type { AccountSession, SavedScan, TailorCompletion } from "../../shared/a
 import { currentUser, freeTrialLimitMessage, sessionKey } from "../lib/account";
 import { ApiError, checkGuest, checkHealth, errorMessage, submitAnalysis, type GuestSession } from "../lib/api";
 import type { AnalysisResult, AnalysisStage } from "../lib/analysis";
+import {
+  loadActiveScan, readBrowserValue, readGuestWorkspace, readScanTab, rememberActiveScan, rememberScanTab,
+  setScanUrl, writeBrowserValue, writeGuestWorkspace, type GuestWorkspace,
+} from "../lib/workspace-session";
 import { AuthPanel, HistoryPanel } from "./account-panels";
 import { BrandMark } from "./brand";
 import { CreditPacks } from "./credit-packs";
 import { ErrorBanner } from "./error-banner";
+import { LegalLinks } from "./legal-links";
 import { TailorWorkspace } from "./tailor-workspace";
 import { ResumeUpload } from "./resume-upload";
 
@@ -43,11 +48,16 @@ export function Workspace() {
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [account, setAccount] = useState<AccountSession | null>(null);
   const [restoring, setRestoring] = useState(true);
+  const [restoreError, setRestoreError] = useState("");
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [dialog, setDialog] = useState<"auth" | "history" | "credits" | null>(null);
   const [saved, setSaved] = useState<SavedScan | undefined>();
   const [savedId, setSavedId] = useState<string | undefined>();
   const [view, setView] = useState(0);
   const [inputsCollapsed, setInputsCollapsed] = useState(false);
+  const [guestStart, setGuestStart] = useState<GuestWorkspace>();
+  const guestWorkspace = useRef<GuestWorkspace | null>(null);
+  const activeRestore = useRef<AbortController | null>(null);
   const afterSignIn = useRef<"credits" | null>(null);
   const guestPrompted = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
@@ -55,7 +65,10 @@ export function Workspace() {
   const header = useRef<HTMLElement>(null);
   const engineering = useRef<HTMLDetailsElement>(null);
 
-  useEffect(() => () => activeRequest.current?.abort(), []);
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    activeRestore.current?.abort();
+  }, []);
   useEffect(() => {
     const element = header.current;
     if (!element) return;
@@ -66,26 +79,72 @@ export function Workspace() {
     return () => observer.disconnect();
   }, []);
 
+  const resetResult = useCallback(() => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setResult(null);
+    setSaved(undefined);
+    setSavedId(undefined);
+    setGuestStart(undefined);
+    setStage(null);
+    setError("");
+    setInputsCollapsed(false);
+  }, []);
+
+  const showSavedScan = useCallback((scan: SavedScan, userId: string) => {
+    resetResult();
+    setFile(null);
+    setDescription(scan.jdText);
+    setResult(scan.analysis);
+    setSaved(scan);
+    setSavedId(scan.id);
+    setView((current) => current + 1);
+    rememberActiveScan(userId, scan.id);
+  }, [resetResult]);
+
+  const restoreSavedScan = useCallback(async (session: AccountSession, signal: AbortSignal) => {
+    const scan = await loadActiveScan(session.token, session.user.id, signal);
+    if (signal.aborted) return;
+    if (scan) showSavedScan(scan, session.user.id);
+    else setScanUrl(null);
+  }, [showSavedScan]);
+
   useEffect(() => {
     const controller = new AbortController();
+    activeRestore.current = controller;
     async function restore() {
       try {
-        const token = window.sessionStorage.getItem(sessionKey);
+        const token = readBrowserValue("sessionStorage", sessionKey);
         if (token) {
           const user = await currentUser(token, controller.signal);
-          if (!controller.signal.aborted) setAccount({ token, user });
+          if (controller.signal.aborted) return;
+          const session = { token, user };
+          setAccount(session);
+          await restoreSavedScan(session, controller.signal);
+        } else {
+          const guest = readGuestWorkspace();
+          if (!guest) return;
+          guestWorkspace.current = guest;
+          setGuestStart(guest);
+          setResult(guest.analysis);
+          setDescription(guest.jdText);
         }
       } catch (failure) {
-        if (!controller.signal.aborted && failure instanceof ApiError && failure.status === 401) {
-          window.sessionStorage.removeItem(sessionKey);
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 401) {
+          writeBrowserValue("sessionStorage", sessionKey, null);
+          setAccount(null);
+        } else {
+          setRestoreError(errorMessage(failure, "The previous workspace could not be restored."));
         }
       } finally {
+        if (activeRestore.current === controller) activeRestore.current = null;
         if (!controller.signal.aborted) setRestoring(false);
       }
     }
     void restore();
     return () => controller.abort();
-  }, []);
+  }, [restoreSavedScan, restoreAttempt]);
 
   const token = account?.token;
 
@@ -118,7 +177,7 @@ export function Workspace() {
       .then((session) => {
         if (!controller.signal.aborted) {
           setGuest(session);
-          if (session.scansRemaining === 0 && !guestPrompted.current) {
+          if (session.scansRemaining === 0 && !guestPrompted.current && !guestWorkspace.current?.tailoredResult) {
             guestPrompted.current = true;
             setDialog((current) => current ?? "auth");
           }
@@ -154,28 +213,33 @@ export function Workspace() {
   else if (!account && session?.scansRemaining === 0) actionHint = "Create an account to get 3 free credits.";
   else if (ready) actionHint = "Your resume text and job description are sent to Gemini for analysis.";
 
-  const resetResult = useCallback(() => {
-    activeRequest.current?.abort();
-    activeRequest.current = null;
-    setResult(null);
-    setSaved(undefined);
-    setSavedId(undefined);
-    setStage(null);
-    setError("");
-    setInputsCollapsed(false);
-  }, []);
-
   function signIn(next: AccountSession) {
-    try { window.sessionStorage.setItem(sessionKey, next.token); } catch { /* Keep this session in memory. */ }
-    if (next.user.id !== account?.user.id) resetResult();
+    writeBrowserValue("sessionStorage", sessionKey, next.token);
+    const changed = next.user.id !== account?.user.id;
+    if (changed) {
+      resetResult();
+      guestWorkspace.current = null;
+      writeGuestWorkspace(null);
+    }
     setAccount(next);
+    setRestoreError("");
+    if (changed && afterSignIn.current !== "credits") {
+      setRestoring(true);
+      setRestoreAttempt((attempt) => attempt + 1);
+    }
     setDialog(afterSignIn.current);
     afterSignIn.current = null;
   }
 
   const signOut = useCallback(() => {
-    try { window.sessionStorage.removeItem(sessionKey); } catch { /* Clear the in-memory session below. */ }
+    activeRestore.current?.abort();
+    writeBrowserValue("sessionStorage", sessionKey, null);
+    guestWorkspace.current = null;
+    writeGuestWorkspace(null);
+    setScanUrl(null);
     resetResult();
+    setRestoring(false);
+    setRestoreError("");
     setAccount(null);
     setFile(null);
     setDescription("");
@@ -183,6 +247,25 @@ export function Workspace() {
     setGuest("checking");
     setDialog(null);
   }, [resetResult]);
+
+  function startNewScan() {
+    activeRestore.current?.abort();
+    if (account) rememberActiveScan(account.user.id, null);
+    else setScanUrl(null);
+    guestWorkspace.current = null;
+    writeGuestWorkspace(null);
+    resetResult();
+    setRestoring(false);
+    setRestoreError("");
+    setFile(null);
+    setDescription("");
+  }
+
+  function updateGuestWorkspace(patch: Partial<GuestWorkspace>) {
+    if (account || !guestWorkspace.current || guestWorkspace.current.analysis.scanId !== result?.scanId) return;
+    guestWorkspace.current = { ...guestWorkspace.current, ...patch };
+    writeGuestWorkspace(guestWorkspace.current);
+  }
 
   const updateCredits = useCallback((credits: number) => {
     setAccount((current) => current && { ...current, user: { ...current.user, credits } });
@@ -212,23 +295,26 @@ export function Workspace() {
   function completeTailoring(completed: TailorCompletion) {
     if (account) {
       setSavedId(completed.savedScanId);
+      if (completed.savedScanId) {
+        rememberActiveScan(account.user.id, completed.savedScanId);
+        rememberScanTab(completed.savedScanId, "review");
+      }
       const credits = completed.credits;
       if (credits !== undefined) {
         updateCredits(credits);
       }
     } else {
+      updateGuestWorkspace({ tailoredResult: completed, tab: "review" });
       setGuestRefresh((count) => count + 1);
     }
   }
 
   function openScan(scan: SavedScan) {
-    resetResult();
-    setFile(null);
-    setDescription(scan.jdText);
-    setResult(scan.analysis);
-    setSaved(scan);
-    setSavedId(scan.id);
-    setView((current) => current + 1);
+    if (!account) return;
+    activeRestore.current?.abort();
+    setRestoring(false);
+    setRestoreError("");
+    showSavedScan(scan, account.user.id);
     setDialog(null);
   }
 
@@ -247,7 +333,12 @@ export function Workspace() {
       if (!controller.signal.aborted) {
         setSaved(undefined);
         setSavedId(undefined);
+        setGuestStart(undefined);
         setResult(analysis);
+        if (!account) {
+          guestWorkspace.current = { analysis, jdText, tab: "gap" };
+          writeGuestWorkspace(guestWorkspace.current);
+        }
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
@@ -335,12 +426,11 @@ export function Workspace() {
           </>}
         </section>
 
-        {result && (
-          <div className="workspace-view">
-            <button type="button" className="review-button" aria-controls="resume-inputs" aria-expanded={!inputsCollapsed}
-              onClick={() => setInputsCollapsed((previous) => !previous)}>{inputsCollapsed ? "Show inputs" : "Hide inputs"}</button>
-          </div>
-        )}
+        <div className="workspace-view gap-2">
+          <button type="button" className="review-button" disabled={restoring && !account} onClick={startNewScan}>New Scan</button>
+          {result && <button type="button" className="review-button" aria-controls="resume-inputs" aria-expanded={!inputsCollapsed}
+            onClick={() => setInputsCollapsed((previous) => !previous)}>{inputsCollapsed ? "Show inputs" : "Hide inputs"}</button>}
+        </div>
         <div className="workspace-grid items-start" data-results={!!result} data-focus={inputsCollapsed}>
           <section className="panel input-panel" id="resume-inputs" hidden={inputsCollapsed} aria-labelledby="input-title">
             <div className="panel-heading">
@@ -401,7 +491,19 @@ export function Workspace() {
               <p>{result ? result.roleTitle + " · Estimated alignment with this job description" : "Compare your resume against the job requirements."}</p>
             </div>
             {result && <div hidden={!!stage}><TailorWorkspace key={result.scanId + "-" + view} analysis={result} token={token} saved={saved}
-              onComplete={completeTailoring} onAccountError={handleAccountError} /></div>}
+              guest={guestStart} initialTab={saved ? readScanTab(saved.id) : undefined}
+              onComplete={completeTailoring} onAccountError={handleAccountError}
+              onGuestReview={(review) => updateGuestWorkspace({ review })}
+              onGuestDraft={(draft) => updateGuestWorkspace({ draft })}
+              onTabChange={(tab) => {
+                if (account && savedId) rememberScanTab(savedId, tab);
+                else updateGuestWorkspace({ tab });
+              }} /></div>}
+            {restoreError && <ErrorBanner message={restoreError} onRetry={() => {
+              setRestoreError("");
+              setRestoring(true);
+              setRestoreAttempt((attempt) => attempt + 1);
+            }} />}
             {stage ? (
               <div>
                 <p className="mb-3 text-sm font-semibold" role="status">
@@ -419,7 +521,8 @@ export function Workspace() {
                   })}
                 </ol>
               </div>
-            ) : !result ? (
+            ) : restoring && !result ? <p className="text-sm text-[var(--muted)]" role="status">Restoring your workspace…</p>
+              : !result && !restoreError ? (
               <div className="preview-list">
                 <div className="preview-item">
                   <div className="preview-copy"><h3>Baseline ATS Score</h3><p>Estimated alignment with the role</p></div>
@@ -457,6 +560,7 @@ export function Workspace() {
               <a href="#how-it-works" onClick={() => { if (engineering.current) engineering.current.open = true; }}>How RAG Scoring Works</a>
             </nav>
             <div><h2>Technology</h2><p>Powered by Semantic Embeddings &amp; Grounded AI</p><p>Your resume is uploaded when you start a scan.</p></div>
+            <LegalLinks />
           </div>
         <div className="footer">
           <p>© 2026 ResumeGap</p>
@@ -482,7 +586,7 @@ export function Workspace() {
       )}
       {dialog === "history" && account && (
         <HistoryPanel token={account.token} onClose={() => setDialog(null)} onOpen={openScan}
-          onDeleted={(id) => { if (savedId === id) resetResult(); }} onExpired={signOut} />
+          onDeleted={(id) => { if (savedId === id) startNewScan(); }} onExpired={signOut} />
       )}
       {confirmation && (
         <div className="confirmation-toast">

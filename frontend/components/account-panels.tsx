@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { GoogleLogin, useGoogleOAuth } from "@react-oauth/google";
 import type { AccountSession, SavedScan, ScanListItem } from "../../shared/account.js";
 import { authenticateWithGoogle, deleteScan, getScan, listScans } from "../lib/account";
@@ -76,6 +77,10 @@ export function AuthPanel({ onClose, onSignIn, existingToken }: {
             <GoogleOption onCredential={signIn} onError={() => setError("Google sign-in could not complete. Try again.")} />
           </div>
         ) : <p className="auth-message" role="status">Google sign-in is currently unavailable. You can still use Guest Mode.</p>}
+        {googleSignInEnabled && <p className="auth-message auth-consent">By continuing, you agree to our{" "}
+          <Link href="/terms" target="_blank" rel="noopener noreferrer">Terms of Service</Link> and{" "}
+          <Link href="/privacy-policy" target="_blank" rel="noopener noreferrer">Privacy Policy</Link>.
+        </p>}
         {pending && <p className="auth-message" role="status">Signing in with Google…</p>}
         {error && <p className="account-error" role="alert">{error}</p>}
         <p className="auth-message">Verified Google accounts only • No passwords to remember</p>

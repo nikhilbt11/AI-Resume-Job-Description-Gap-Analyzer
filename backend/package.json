@@ -14,10 +14,12 @@
     "test:payments": "npm run build && node --test test/payments.test.mjs",
     "test:ats": "npm run build && node --test test/ats-audit.test.mjs",
     "test:signup": "npm run build && node --test test/signup-protection.test.mjs",
-    "test:google": "npm run build && node --test test/google-auth.test.mjs"
+    "test:google": "npm run build && node --test test/google-auth.test.mjs",
+    "test:studio": "npm run build && node --test test/resume-studio.test.mjs"
   },
   "dependencies": {
     "@expo-google-fonts/noto-sans": "^0.4.2",
+    "@fontsource/carlito": "^5.3.1",
     "@google/genai": "^3.9.0",
     "cors": "^2.8.5",
     "docx": "^9.16.2",

@@ -1,12 +1,14 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
-import type { SavedScan, TailorCompletion } from "../../shared/account.js";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import type { SavedReview, SavedScan, TailorCompletion } from "../../shared/account.js";
+import type { FinalResumePayload } from "../../shared/resume-export.js";
 import type { TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
 import type { AnalysisResult } from "../lib/analysis";
 import { saveReview } from "../lib/account";
 import { errorMessage, submitTailoring } from "../lib/api";
 import { revisedWords } from "../lib/word-diff";
+import type { GuestWorkspace, ScanTab } from "../lib/workspace-session";
 import { buildReview, cleanSuggestedSkills, finalResumePayload, reviewItems, type Decision, type ResumeReview } from "../lib/tailor";
 import { AnalysisResults } from "./analysis-results";
 import { ErrorBanner } from "./error-banner";
@@ -193,19 +195,31 @@ function DiffReview({
   );
 }
 
-export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountError }: {
+export function TailorWorkspace({ analysis, token, saved, guest, initialTab, onComplete, onAccountError,
+  onGuestReview, onGuestDraft, onTabChange }: {
   analysis: AnalysisResult;
   token?: string;
   saved?: SavedScan;
+  guest?: GuestWorkspace;
+  initialTab?: ScanTab;
   onComplete: (result: TailorCompletion) => void;
   onAccountError: (error: unknown) => void;
+  onGuestReview: (review: SavedReview) => void;
+  onGuestDraft: (draft?: FinalResumePayload) => void;
+  onTabChange: (tab: ScanTab) => void;
 }) {
-  const [tab, setTab] = useState<"gap" | "review" | "export">(saved ? "review" : "gap");
-  const [result, setResult] = useState<TailoredResumeResult | null>(() =>
-    saved ? cleanSuggestedSkills(saved.tailoredResult) : null);
+  const startResult = saved?.tailoredResult ?? guest?.tailoredResult;
+  const startReview = saved?.review ?? guest?.review;
+  const [tab, setTab] = useState<ScanTab>(startResult ? initialTab ?? guest?.tab ?? "review" : "gap");
+  const [result, setResult] = useState<TailoredResumeResult | null>(() => startResult ? cleanSuggestedSkills(startResult) : null);
   const [review, setReview] = useState<ResumeReview | null>(() => result ?
-    buildReview(result, analysis.chunks, saved?.review?.decisions, saved?.review?.selectedSkills) : null);
+    buildReview(result, analysis.chunks, startReview?.decisions, startReview?.selectedSkills) : null);
   const [savedId, setSavedId] = useState(saved?.id);
+  const [studioDraft, setStudioDraft] = useState<FinalResumePayload | undefined>(saved?.draft ?? guest?.draft);
+  const [storedDraft, setStoredDraft] = useState<FinalResumePayload | undefined>(saved?.draft);
+  const reviewedResume = useMemo(() => review ? finalResumePayload(review.finalResumeState) : undefined, [review]);
+  const roleFit = (result?.projectedAudit ?? result?.baselineAudit ?? analysis.baselineAudit)?.pillars
+    .find(({ id }) => id === "roleFit")?.score;
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -218,10 +232,12 @@ export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountE
 
   function commitReview(next: ResumeReview) {
     setReview(next);
+    const decisions = { decisions: next.decisions, selectedSkills: next.selectedSkills };
+    if (!token) onGuestReview(decisions);
     if (!token || !savedId) return;
     const revision = ++saveRevision.current;
     setSaveStatus("saving");
-    void saveReview(token, savedId, { decisions: next.decisions, selectedSkills: next.selectedSkills })
+    void saveReview(token, savedId, decisions)
       .then(() => {
         if (revision === saveRevision.current) setSaveStatus("saved");
       })
@@ -230,6 +246,16 @@ export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountE
         setSaveStatus("error");
         onAccountError(failure);
       });
+  }
+
+  function changeTab(next: ScanTab) {
+    setTab(next);
+    onTabChange(next);
+  }
+
+  function changeDraft(next?: FinalResumePayload) {
+    setStudioDraft(next);
+    if (!token) onGuestDraft(next);
   }
 
   async function generate() {
@@ -245,7 +271,7 @@ export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountE
       setSavedId(tailored.savedScanId);
       onComplete(tailored);
       setReview(buildReview(tailored, analysis.chunks));
-      setTab("review");
+      changeTab("review");
     } catch (failure) {
       if (!controller.signal.aborted) {
         setError(errorMessage(failure, "Tailoring could not be completed."));
@@ -260,11 +286,11 @@ export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountE
   return (
     <div className="analysis-results">
       <div className="review-controls" role="group" aria-label="Resume results view">
-        <button className="review-button" type="button" aria-pressed={tab === "gap"} onClick={() => setTab("gap")}>Gap Analysis</button>
-        <button className="review-button" type="button" aria-pressed={tab === "review"} disabled={!result} onClick={() => setTab("review")}>
+        <button className="review-button" type="button" aria-pressed={tab === "gap"} onClick={() => changeTab("gap")}>Gap Analysis</button>
+        <button className="review-button" type="button" aria-pressed={tab === "review"} disabled={!result} onClick={() => changeTab("review")}>
           Tailored Diff Review
         </button>
-        <button className="review-button" type="button" aria-pressed={tab === "export"} disabled={!review} onClick={() => setTab("export")}>
+        <button className="review-button" type="button" aria-pressed={tab === "export"} disabled={!review} onClick={() => changeTab("export")}>
           Preview &amp; Export Resume
         </button>
       </div>
@@ -275,8 +301,10 @@ export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountE
       ) : saveStatus !== "idle" && (
         <p className="text-xs text-[var(--muted)]" role="status">{saveStatus === "saving" ? "Saving review…" : "Review saved"}</p>
       )}
-      {tab === "export" && review ? (
-        <ResumeExport resume={finalResumePayload(review.finalResumeState)} />
+      {tab === "export" && reviewedResume ? (
+        <ResumeExport resume={studioDraft ?? reviewedResume} job={analysis} roleFit={roleFit} token={token}
+          savedId={savedId} savedDraft={storedDraft} onChange={changeDraft} onReset={() => changeDraft()}
+          onSaved={setStoredDraft} onAccountError={onAccountError} />
       ) : tab === "review" && result && review ? (
         <DiffReview result={result} review={review}
           onDecision={(id, decision) => commitReview(buildReview(result, analysis.chunks,

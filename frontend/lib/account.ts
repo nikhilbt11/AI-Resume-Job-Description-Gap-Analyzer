@@ -1,4 +1,6 @@
 import type { AccountSession, AccountUser, SavedReview, SavedScan, ScanListItem } from "../../shared/account.js";
+import type { FinalResumePayload } from "../../shared/resume-export.js";
+import { isFinalResumePayload } from "../../backend/src/services/resume-layout";
 import { request } from "./api";
 import { isAnalysisResult, isRecord } from "./analysis";
 import { isTailoredResumeResult } from "./tailor";
@@ -33,7 +35,7 @@ function isScanItem(value: unknown): value is ScanListItem {
     typeof value.projectedScore === "number" && typeof value.createdAt === "string";
 }
 
-function isSavedReview(value: unknown): value is SavedReview {
+export function isSavedReview(value: unknown): value is SavedReview {
   return isRecord(value) && isRecord(value.decisions) && Array.isArray(value.selectedSkills) &&
     value.selectedSkills.every((item: unknown) => typeof item === "string") &&
     Object.values(value.decisions).every((decision: unknown) => isRecord(decision) &&
@@ -43,7 +45,8 @@ function isSavedReview(value: unknown): value is SavedReview {
 
 function isSavedScan(value: unknown): value is SavedScan {
   return isRecord(value) && typeof value.jdText === "string" && isAnalysisResult(value.analysis) &&
-    isTailoredResumeResult(value.tailoredResult) && (value.review === null || isSavedReview(value.review)) && isScanItem(value);
+    isTailoredResumeResult(value.tailoredResult) && (value.review === null || isSavedReview(value.review)) &&
+    (value.draft === undefined || isFinalResumePayload(value.draft)) && isScanItem(value);
 }
 
 function authorized(token: string) {
@@ -85,6 +88,13 @@ export async function getScan(token: string, id: string, signal: AbortSignal): P
 export async function deleteScan(token: string, id: string, signal: AbortSignal) {
   await reviewWrites.get(id)?.done.catch(() => {});
   await request("/api/scans/" + encodeURIComponent(id), signal, { method: "DELETE", headers: authorized(token) });
+}
+
+export async function saveResumeDraft(token: string, id: string, draft: FinalResumePayload, signal: AbortSignal) {
+  await request("/api/scans/" + encodeURIComponent(id), signal, {
+    method: "PATCH", headers: { ...authorized(token), "Content-Type": "application/json" },
+    body: JSON.stringify(draft),
+  });
 }
 
 export function saveReview(token: string, id: string, review: SavedReview) {

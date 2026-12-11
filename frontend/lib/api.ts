@@ -1,4 +1,4 @@
-import { isAnalysisResult, isRecord, type AnalysisStage } from "./analysis";
+import { isAnalysisResult, isRecord, type AnalysisResult, type AnalysisStage } from "./analysis";
 import { cleanSuggestedSkills, isTailoredResumeResult } from "./tailor";
 import type { TailorRequest } from "../../shared/tailor.js";
 import type { TailorCompletion } from "../../shared/account.js";
@@ -202,4 +202,17 @@ export function fetchResumeExport(resume: FinalResumePayload, format: ResumeExpo
     }
     return new Blob([content], { type: mime });
   });
+}
+
+export async function estimateResume(resume: FinalResumePayload, job: Pick<AnalysisResult, "jdSummary" | "roleTitle">,
+  roleFit: number | undefined, signal: AbortSignal): Promise<{ pages: number; score: number | null }> {
+  const data = await request("/api/export/estimate", signal, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ resume, jdSummary: job.jdSummary, roleTitle: job.roleTitle, roleFit }),
+  });
+  if (!isRecord(data) || typeof data.pages !== "number" || !Number.isInteger(data.pages) || data.pages < 1 ||
+      (data.score !== null && (typeof data.score !== "number" || !Number.isFinite(data.score) || data.score < 0 || data.score > 100))) {
+    throw new Error("The resume estimate is unavailable.");
+  }
+  return { pages: data.pages, score: data.score };
 }

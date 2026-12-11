@@ -32,6 +32,7 @@
 1. Import the same repository. Select the Next.js preset and set the root directory to `frontend`.
 2. Enable **Include source files outside of the Root Directory in the Build Step** for the shared contracts. Use Node.js 22.x, install with `npm ci`, and build with `npm run build`. Vercel manages startup. To run a production build locally, use `npm start` from `/frontend`. [Vercel monorepo settings](https://vercel.com/docs/monorepos/monorepo-faq)
 3. Set `NEXT_PUBLIC_API_URL` to the public Railway origin. Deploy, set `FRONTEND_URL` on Railway to the final Vercel origin, and redeploy the API. Keep Razorpay secrets and other server credentials on Railway.
+4. Verify `/privacy-policy`, `/terms`, and `/refund-policy` on the public frontend without signing in. Set `NEXT_PUBLIC_SUPPORT_EMAIL` if the public support inbox changes.
 
 ## 4. Configure the webhook and verify the release
 

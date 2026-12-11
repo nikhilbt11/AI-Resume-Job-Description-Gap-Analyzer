@@ -1,49 +1,19 @@
 import { json, Router } from "express";
 import type { Request } from "express";
-import type { FinalResumePayload } from "../../contracts/resume-export.js";
+import { rateLimit } from "express-rate-limit";
+import type { JdSummary } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
-import { generateDocxBuffer, generatePdfBuffer } from "../services/export.service.js";
+import { validateResume } from "../services/resume-request.js";
+import { estimateResumePages, generateDocxBuffer, generatePdfBuffer, resumeDocumentChunks } from "../services/export.service.js";
+import { computeAtsAudit } from "../services/ats-audit.js";
 
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-function text(value: unknown, limit = 500): value is string {
-  return typeof value === "string" && value.length <= limit && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/u.test(value);
-}
-
-function lines(value: unknown, limit = 120, characters = 10_000): value is string[] {
-  return Array.isArray(value) && value.length <= limit && value.every((item: unknown) => text(item, characters));
-}
-
-function entries(value: unknown, validate: (entry: Record<string, unknown>) => boolean) {
-  return Array.isArray(value) && value.length <= 120 &&
-    value.every((item: unknown) => record(item) && validate(item));
-}
-
-function validateResume(value: unknown): asserts value is FinalResumePayload {
-  if (!record(value) || !record(value.contactInfo)) throw new HttpError(400, "Provide contactInfo for the finalized resume.");
-  const { name, email, phone, location, links } = value.contactInfo;
-  if (!text(name) || !text(email) || !text(phone) || !text(location) || !lines(links, 24, 2048)) {
-    throw new HttpError(400, "contactInfo must contain name, email, phone, location, and a links array.");
-  }
-  if (!text(value.summary, 40_000)) throw new HttpError(400, "Summary must be plain text.");
-  if (!entries(value.experience, ({ role, company, duration, bullets }) =>
-    text(role) && text(company) && text(duration) && lines(bullets))) {
-    throw new HttpError(400, "Experience entries must contain role, company, duration, and a bullets array.");
-  }
-  if (!entries(value.projects, ({ name: project, techStack, bullets }) =>
-    text(project) && lines(techStack, 120, 500) && lines(bullets))) {
-    throw new HttpError(400, "Project entries must contain name, techStack, and a bullets array.");
-  }
-  if (!entries(value.skills, ({ category, items }) => text(category) && lines(items, 200, 500))) {
-    throw new HttpError(400, "Skill entries must contain category and an items array.");
-  }
-  for (const key of ["education", "certifications", "activities", "achievements", "additionalInformation"]) {
-    if (value[key] !== undefined && !lines(value[key])) {
-      throw new HttpError(400, key + " must be an array of plain text entries.");
-    }
-  }
+function isJob(value: unknown): value is JdSummary {
+  return !!value && typeof value === "object" &&
+    ["requiredSkills", "preferredSkills", "domainKeywords", "keyResponsibilities"].every((key) => {
+      const list = (value as Record<string, unknown>)[key];
+      return Array.isArray(list) && list.length <= 12 &&
+        list.every((item: unknown) => typeof item === "string" && item.length <= 240);
+    });
 }
 
 const exporters = {
@@ -53,6 +23,29 @@ const exporters = {
 
 export function createExportRouter() {
   const router = Router();
+  router.post("/estimate", rateLimit({ windowMs: 60_000, limit: 90, standardHeaders: "draft-8", legacyHeaders: false,
+    handler: (_request, _response, next) => next(new HttpError(429, "The resume estimate is temporarily rate limited.")) }),
+  json({ limit: "512kb" }), async (request: Request<Record<string, never>, unknown, unknown>, response) => {
+    const body = request.body;
+    if (!body || typeof body !== "object" || !("resume" in body) || !("jdSummary" in body) || !("roleTitle" in body) ||
+        !isJob(body.jdSummary) || typeof body.roleTitle !== "string" || body.roleTitle.length > 160) {
+      throw new HttpError(400, "Provide the resume and matching job requirements.");
+    }
+    const { resume, jdSummary, roleTitle } = body;
+    validateResume(resume);
+    const roleFit = "roleFit" in body ? body.roleFit : undefined;
+    if (roleFit !== undefined && (typeof roleFit !== "number" || !Number.isFinite(roleFit) || roleFit < 0 || roleFit > 100)) {
+      throw new HttpError(400, "Provide a Role Fit score between 0 and 100.");
+    }
+    const chunks = resumeDocumentChunks(resume);
+    const hasWork = chunks.some(({ section }) => section === "Experience" || section === "Projects");
+    const responsibilitySimilarities = jdSummary.keyResponsibilities.map(() => hasWork ? (roleFit ?? 0) / 100 : 0);
+    const pages = await estimateResumePages(resume);
+    const score = roleFit === undefined && hasWork && jdSummary.keyResponsibilities.length ? null
+      : computeAtsAudit({ chunks, responsibilitySimilarities }, { ...jdSummary, targetRoleTitle: roleTitle }).totalScore;
+    response.set("Cache-Control", "no-store").json({ success: true, message: "Resume estimate ready.", data: { pages, score } });
+  });
+
   router.post("/:format", json({ limit: "512kb" }), async (
     request: Request<{ format: string }, unknown, unknown>, response,
   ) => {

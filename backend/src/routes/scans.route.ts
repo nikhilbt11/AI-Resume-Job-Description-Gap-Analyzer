@@ -6,6 +6,7 @@ import { HttpError, type ApiResponse } from "../api.js";
 import type { Auth } from "../middleware/auth.middleware.js";
 import { Scan, type ScanData } from "../models/scan.model.js";
 import { reconcileScans } from "../services/scan-persistence.js";
+import { validateResume } from "../services/resume-request.js";
 
 function validId(id: string) {
   if (!/^[a-f0-9]{24}$/i.test(id)) throw new HttpError(404, "Saved scan not found.");
@@ -65,9 +66,21 @@ export function createScansRouter(auth: Auth) {
     const scan = await Scan.findOne({ _id: id, userId, state: "complete" }).lean();
     if (!scan) throw new HttpError(404, "Saved scan not found.");
     const data: SavedScan = {
-      ...listItem(scan), jdText: scan.jdText, analysis: scan.analysis, tailoredResult: scan.tailoredResult, review: scan.review,
+      ...listItem(scan), jdText: scan.jdText, analysis: scan.analysis, tailoredResult: scan.tailoredResult, review: scan.review, draft: scan.draft,
     };
     response.json({ success: true, message: "Scan loaded.", data } satisfies ApiResponse<SavedScan>);
+  });
+
+  router.patch("/:id", json({ limit: "512kb" }), async (request: Request<{ id: string }, unknown, unknown>, response) => {
+    const userId = request.user!.id;
+    const id = validId(request.params.id);
+    if (!request.is("application/json")) throw new HttpError(415, "Send the resume draft as application/json.");
+    const draft = request.body;
+    validateResume(draft);
+    await reconcileScans(userId);
+    const updated = await Scan.updateOne({ _id: id, userId, state: "complete" }, { $set: { draft } });
+    if (!updated.matchedCount) throw new HttpError(404, "Saved scan not found.");
+    response.json({ success: true, message: "Resume draft saved.", data: null } satisfies ApiResponse<null>);
   });
 
   router.patch("/:id/review", json({ limit: "256kb" }), async (request: Request<{ id: string }, unknown, unknown>, response) => {

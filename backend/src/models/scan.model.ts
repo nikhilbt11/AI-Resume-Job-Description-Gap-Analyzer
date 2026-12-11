@@ -1,6 +1,7 @@
 import { model, Schema, type Types } from "mongoose";
 import type { SavedReview, ScanAnalysis } from "../../contracts/account.js";
 import type { MatchedKeyword, MissingKeyword, TailoredResumeResult } from "../../contracts/tailor.js";
+import type { FinalResumePayload } from "../../contracts/resume-export.js";
 
 export interface ScanData {
   scanId: string;
@@ -17,6 +18,7 @@ export interface ScanData {
   analysis: ScanAnalysis;
   tailoredResult: TailoredResumeResult;
   review: SavedReview | null;
+  draft?: FinalResumePayload;
   state: "pending" | "complete";
   createdAt: Date;
 }
@@ -50,6 +52,7 @@ const scanSchema = new Schema<ScanData>({
   analysis: { type: Schema.Types.Mixed, required: true },
   tailoredResult: { type: Schema.Types.Mixed, required: true },
   review: { type: Schema.Types.Mixed, default: null },
+  draft: { type: Schema.Types.Mixed },
   state: { type: String, enum: ["pending", "complete"], required: true },
   createdAt: { type: Date, default: Date.now },
 }, { strict: "throw", minimize: false });

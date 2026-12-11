@@ -1,140 +1,186 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { FinalResumePayload, ResumeExportFormat } from "../../shared/resume-export.js";
-import { fetchResumeExport } from "../lib/api";
+import type { FinalResumePayload, ResumeExportFormat, ResumeStyleConfig } from "../../shared/resume-export.js";
+import { accents, defaultSectionOrder, densities, fonts, resumeStyle, sectionLabels } from "../../backend/src/services/resume-layout";
+import { saveResumeDraft } from "../lib/account";
+import type { AnalysisResult } from "../lib/analysis";
+import { errorMessage, estimateResume, fetchResumeExport } from "../lib/api";
+import { moveItem, ResumePaperEditor } from "./resume-paper-editor";
 
-function BulletList({ bullets }: { bullets: string[] }) {
-  const items = bullets.map((item) => item.trim().replace(/^(?:(?:[•●▪◦‣]\s*|[-*]\s+|\d{1,3}[.)]\s+))+/u, ""))
-    .filter((item) => item.trim() && !/^\d+\s*(?:days?|months?)$/i.test(item));
-  return items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : null;
-}
+const fontOptions = [["Inter", "Sans / Inter"], ["Calibri", "Classic / Calibri"], ["Georgia", "Serif / Georgia"]] as const;
+const densityOptions = [["compact", "Compact"], ["standard", "Standard"], ["comfortable", "Comfortable"]] as const;
+const accentLabels = ["Classic Black", "Executive Navy", "Deep Emerald"];
 
-function ResumePaper({ resume }: { resume: FinalResumePayload }) {
-  const { contactInfo, summary, experience, projects, skills } = resume;
-  const contacts: { text: string; url?: string }[] = [contactInfo.phone, contactInfo.email, contactInfo.location]
-    .flatMap((value) => value.trim() ? [{ text: value.trim() }] : []);
-  for (const link of contactInfo.links) {
-    const text = link.trim();
-    if (!text) continue;
-    let url: URL | undefined;
-    try { url = new URL(text.startsWith("www.") ? "https://" + text : text); } catch { /* Plain contact label. */ }
-    const host = url?.hostname.replace(/^www\./i, "");
-    const label = host === "linkedin.com" || /\bl\s*i\s*n\s*k\s*e\s*d\s*i\s*n\b/iu.test(text) ? "LinkedIn"
-      : host === "github.com" || /\bg\s*i\s*t\s*h\s*u\s*b\b/iu.test(text) ? "GitHub" : text;
-    contacts.push({ text: label, url: url && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url.href : undefined });
-  }
-  const bottom = [
-    ["CERTIFICATIONS", resume.certifications],
-    ["EDUCATION", resume.education],
-    ["EXTRA-CURRICULAR ACTIVITIES", resume.activities],
-    ["ACHIEVEMENTS", resume.achievements],
-    ["ADDITIONAL INFORMATION", resume.additionalInformation],
-  ] as const;
-  const jobs = experience.filter(({ role, company, duration, bullets }) => [role, company, duration, ...bullets].some((value) => value.trim()));
-  const projectEntries = projects.filter(({ name, techStack, bullets }) => [name, ...techStack, ...bullets].some((value) => value.trim()));
-  const skillGroups = skills.filter(({ items }) => items.some((item) => item.trim()));
+function Customizer({ config, onChange }: { config?: ResumeStyleConfig; onChange: (next: ResumeStyleConfig) => void }) {
+  const style = resumeStyle(config);
+  const missing = defaultSectionOrder.filter((item) => !style.sectionOrder.includes(item));
+  const order = [...style.sectionOrder, ...missing];
+  const hidden = new Set([...style.hiddenSections, ...missing]);
+  const update = (patch: ResumeStyleConfig) => onChange({ ...style, sectionOrder: order, hiddenSections: [...hidden], ...patch });
+
   return (
-    <article className="resume-paper" aria-label="Live ATS paper preview">
-      {contactInfo.name.trim() && <h3 className="resume-name">{contactInfo.name}</h3>}
-      {!!contacts.length && <p className="resume-contact">{contacts.map(({ text, url }, index) => (
-        <span key={index}>{index > 0 && " | "}{url ? <a href={url}>{text}</a> : text}</span>
-      ))}</p>}
-      {summary.trim() && <section><h4>SUMMARY</h4><p>{summary}</p></section>}
-      {!!skillGroups.length && (
-        <section>
-          <h4>SKILLS</h4>
-          {skillGroups.map(({ category, items }, index) => (
-            <p key={index}>{category.trim() && category + ": "}{items.filter((item) => item.trim()).join(", ")}</p>
-          ))}
-        </section>
-      )}
-      {!!jobs.length && (
-        <section>
-          <h4>EXPERIENCE</h4>
-          {jobs.map(({ role, company, duration, bullets }, index) => (
-            <div className="paper-entry" key={index}>
-              {[role, company].some((value) => value.trim()) && <h5>{[role, company].filter((value) => value.trim()).join(" | ")}</h5>}
-              {duration.trim() && <p className="resume-detail">{duration}</p>}
-              <BulletList bullets={bullets} />
-            </div>
-          ))}
-        </section>
-      )}
-      {!!projectEntries.length && (
-        <section>
-          <h4>PROJECTS</h4>
-          {projectEntries.map(({ name, techStack, bullets }, index) => (
-            <div className="paper-entry" key={index}>
-              {name.trim() && <h5>{name}</h5>}
-              {techStack.some((item) => item.trim()) && <p className="resume-detail"><strong>Tech Stack:</strong> {techStack.filter((item) => item.trim()).join(", ")}</p>}
-              <BulletList bullets={bullets} />
-            </div>
-          ))}
-        </section>
-      )}
-      {bottom.map(([heading, entries]) => entries?.some((entry) => entry.trim()) && (
-        <section key={heading}>
-          <h4>{heading}</h4>{entries.filter((entry) => entry.trim()).map((entry, index) => <p key={index}>{heading === "ADDITIONAL INFORMATION" ? entry.replace(/,+\s*$/, "") : entry}</p>)}
-        </section>
-      ))}
-    </article>
+    <>
+      <fieldset className="studio-control">
+        <legend>Typography &amp; layout</legend>
+        <label htmlFor="studio-font">Font</label>
+        <select id="studio-font" value={style.fontFamily} onChange={(event) => {
+          const fontFamily = fontOptions.find(([value]) => value === event.target.value)?.[0];
+          if (fontFamily) update({ fontFamily });
+        }}>
+          {fontOptions.map(([value, label]) => <option key={value} value={value} style={{ fontFamily: fonts[value] }}>{label}</option>)}
+        </select>
+        <label htmlFor="studio-density">Text size</label>
+        <select id="studio-density" value={style.fontSize} onChange={(event) => {
+          const fontSize = densityOptions.find(([value]) => value === event.target.value)?.[0];
+          if (fontSize) update({ fontSize });
+        }}>
+          {densityOptions.map(([value, label]) => <option key={value} value={value}>{label} · {densities[value].body} pt</option>)}
+        </select>
+        <div className="studio-swatches" role="group" aria-label="Accent color">
+          {accents.map((color, index) => <button type="button" key={color} aria-pressed={style.accentColor === color}
+            aria-label={accentLabels[index]} title={accentLabels[index]} style={{ backgroundColor: color }}
+            onClick={() => update({ accentColor: color })} />)}
+        </div>
+      </fieldset>
+      <fieldset className="studio-control">
+        <legend>Sections</legend>
+        <ol className="studio-order">
+          {order.map((section, index) => {
+            const label = sectionLabels[section];
+            return <li key={section}>
+              <label>
+                <input type="checkbox" checked={!hidden.has(section)} aria-label={"Show " + label} onChange={() => {
+                  if (hidden.has(section)) hidden.delete(section);
+                  else hidden.add(section);
+                  update({ hiddenSections: [...hidden] });
+                }} />
+                {label}
+              </label>
+              <div className="paper-actions">
+                <button type="button" aria-label={"Move " + label + " up"} disabled={!index}
+                  onClick={() => update({ sectionOrder: moveItem(order, index, index - 1) })}>↑</button>
+                <button type="button" aria-label={"Move " + label + " down"} disabled={index === order.length - 1}
+                  onClick={() => update({ sectionOrder: moveItem(order, index, index + 1) })}>↓</button>
+              </div>
+            </li>;
+          })}
+        </ol>
+      </fieldset>
+    </>
   );
 }
 
-export function ResumeExport({ resume }: { resume: FinalResumePayload }) {
-  const [pending, setPending] = useState<ResumeExportFormat | null>(null);
+export function ResumeExport({ resume, job, roleFit, token, savedId, savedDraft, onChange, onReset, onSaved, onAccountError }: {
+  resume: FinalResumePayload;
+  job: AnalysisResult;
+  roleFit?: number;
+  token?: string;
+  savedId?: string;
+  savedDraft?: FinalResumePayload;
+  onChange: (resume: FinalResumePayload) => void;
+  onReset: () => void;
+  onSaved: (draft: FinalResumePayload) => void;
+  onAccountError: (failure: unknown) => void;
+}) {
+  const [pending, setPending] = useState<ResumeExportFormat | "save" | null>(null);
   const [error, setError] = useState("");
+  const [estimate, setEstimate] = useState<{ pages: number; score: number | null } | null>(null);
+  const [estimateError, setEstimateError] = useState(false);
+  const [retryEstimate, setRetryEstimate] = useState(0);
+  const [paperRevision, setPaperRevision] = useState(0);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void estimateResume(resume, job, roleFit, controller.signal)
+        .then((data) => {
+          if (!controller.signal.aborted) { setEstimate(data); setEstimateError(false); }
+        })
+        .catch(() => { if (!controller.signal.aborted) setEstimateError(true); });
+    }, 550);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [resume, job, roleFit, retryEstimate]);
 
-  async function download(format: ResumeExportFormat) {
+  async function perform(action: ResumeExportFormat | "save") {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
     setError("");
-    setPending(format);
+    setPending(action);
     try {
-      const file = await fetchResumeExport(resume, format, controller.signal);
-      if (controller.signal.aborted) return;
-      const url = URL.createObjectURL(file);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "Tailored_Resume." + format;
-      document.body.appendChild(link);
-      try {
-        link.click();
-      } finally {
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (action === "save") {
+        if (!token || !savedId) return;
+        await saveResumeDraft(token, savedId, resume, controller.signal);
+        if (!controller.signal.aborted) onSaved(resume);
+      } else {
+        const file = await fetchResumeExport(resume, action, controller.signal);
+        if (controller.signal.aborted) return;
+        const url = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "Tailored_Resume." + action;
+        document.body.appendChild(link);
+        try { link.click(); } finally {
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }
       }
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The download failed. Try again.");
+      if (!controller.signal.aborted) {
+        setError(errorMessage(failure, action === "save" ? "The draft could not be saved." : "The download failed. Try again."));
+        if (action === "save") onAccountError(failure);
+      }
     } finally {
       active.current = null;
       if (!controller.signal.aborted) setPending(null);
     }
   }
 
-  const actions = [["pdf", "Download ATS PDF"], ["docx", "Download Word (.DOCX)"]] as const;
+  const isSaved = !!savedDraft && JSON.stringify(savedDraft) === JSON.stringify(resume);
   return (
-    <section className="resume-export" aria-label="Preview and export resume">
+    <section className="resume-export" aria-label="Resume Studio">
       <div className="resume-export-actions">
-        {actions.map(([format, title]) => (
-          <button className="primary" type="button" key={format} disabled={pending !== null} onClick={() => download(format)}>
-            {pending === format && <span className="export-spinner" aria-hidden="true" />}
-            {title}
-          </button>
-        ))}
+        <button className="primary" type="button" disabled={pending !== null} onClick={() => perform("pdf")}>
+          {pending === "pdf" && <span className="export-spinner" aria-hidden="true" />}Download ATS PDF
+        </button>
+        <button className="primary" type="button" disabled={pending !== null} onClick={() => perform("docx")}>
+          {pending === "docx" && <span className="export-spinner" aria-hidden="true" />}Download Word (.DOCX)
+        </button>
       </div>
-      {pending && <p className="sr-only" role="status">Preparing {pending.toUpperCase()} download</p>}
-      {error && (
-        <div className="export-toast">
-          <p role="alert">{error}</p>
-          <button type="button" className="review-button" onClick={() => setError("")}>Dismiss</button>
+      {pending && <p className="sr-only" role="status">{pending === "save" ? "Saving resume draft" : "Preparing download"}</p>}
+      {error && <div className="export-toast">
+        <p role="alert">{error}</p>
+        <button type="button" className="review-button" onClick={() => setError("")}>Dismiss</button>
+      </div>}
+      <div className="studio-container">
+        <div className="studio-grid">
+          <aside className="studio-toolbar" aria-label="Resume customizer">
+            <div className="studio-metrics" role="status">
+              <span title="Estimated from the PDF layout">{estimate ? "≈ " + estimate.pages + (estimate.pages === 1 ? " Page" : " Pages") : "Estimating pages…"}</span>
+              <span title="Content and hygiene update live. Role Fit uses the last analysis.">
+                {estimate?.score != null ? "ATS estimate " + estimate.score + "%" : estimate ? "ATS estimate unavailable" : "Estimating ATS…"}
+              </span>
+            </div>
+            {estimate?.score === null && <p className="studio-help">This scan has no recorded Role Fit score.</p>}
+            {estimate?.score != null && roleFit !== undefined && <p className="studio-help">Role Fit uses the last analysis.</p>}
+            {estimateError && <p className="account-error">Estimate unavailable. <button type="button" className="text-action"
+              onClick={() => setRetryEstimate((value) => value + 1)}>Retry</button></p>}
+            <Customizer config={resume.styleConfig} onChange={(styleConfig) => onChange({ ...resume, styleConfig })} />
+            <div className="review-controls">
+              <button className="review-button" type="button" disabled={pending === "save"} onClick={() => {
+                onReset();
+                setPaperRevision((revision) => revision + 1);
+              }}>Reset Edits</button>
+              {token && savedId && <button className="review-button" type="button" disabled={pending !== null || isSaved}
+                onClick={() => perform("save")}>{pending === "save" ? "Saving Draft…" : isSaved ? "Draft Saved" : "Save Draft"}</button>}
+            </div>
+            {isSaved && <p className="studio-help" role="status">Draft saved to My Scans.</p>}
+          </aside>
+          <ResumePaperEditor key={paperRevision} resume={resume} onChange={onChange} />
         </div>
-      )}
-      <ResumePaper resume={resume} />
+      </div>
     </section>
   );
 }

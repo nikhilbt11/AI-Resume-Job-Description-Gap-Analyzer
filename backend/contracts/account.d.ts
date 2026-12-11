@@ -1,4 +1,5 @@
 import type { AtsAudit, TailoredResumeResult, TailorRequest } from "./tailor.js";
+import type { FinalResumePayload } from "./resume-export.js";
 
 export interface AccountUser {
   id: string;
@@ -37,6 +38,7 @@ export type SavedScan = ScanListItem & {
   analysis: ScanAnalysis;
   tailoredResult: TailoredResumeResult;
   review: SavedReview | null;
+  draft?: FinalResumePayload;
 };
 
 export type TailorCompletion = TailoredResumeResult & { savedScanId?: string; credits?: number };

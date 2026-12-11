@@ -103,9 +103,11 @@ JSON responses use the envelope `{ success: boolean, message: string, data?: unk
 | Implemented | `GET /api/scans` | Account bearer token | Owner's completed scans, newest first |
 | Implemented | `GET /api/scans/:id` | Account bearer token | Full analysis, tailored resume, and saved review |
 | Implemented | `PATCH /api/scans/:id/review` | Account bearer token, decisions and selected skills | Review saved |
+| Implemented | `PATCH /api/scans/:id` | Account bearer token and finalized resume payload | Studio draft saved |
 | Implemented | `DELETE /api/scans/:id` | Account bearer token | Scan deleted |
 | Implemented | `POST /api/export/pdf` | JSON finalized resume payload | `Tailored_Resume.pdf` with `application/pdf` |
 | Implemented | `POST /api/export/docx` | JSON finalized resume payload | `Tailored_Resume.docx` with the Word MIME type |
+| Implemented | `POST /api/export/estimate` | Finalized resume, job requirements, and optional last Role Fit score | PDF page count and provisional ATS score |
 | Implemented | `GET /api/payments/packs` | None | Available INR packs with prices in paise |
 | Implemented | `POST /api/payments/create-order` | Account bearer token and pack ID | Stored order ID, server price, currency, pack, and public key ID |
 | Implemented | `POST /api/payments/verify` | Account bearer token and signed Razorpay order and payment IDs | Live credit balance after capture confirmation |
@@ -124,7 +126,7 @@ Tailoring accepts the exact analysis payload for a successful scan. The API keep
 
 The parser preserves job headings, date ranges, project titles, and tech-stack lines as separate source lines. The tailoring service verifies model-proposed quotes against those chunks. A grounding pass checks contextual rewrites against the full resume and the section where each claim belongs. Broader skills can be mentioned separately from the work described in a bullet. Direct claims about a technology used in a job or project require evidence from that entry. The API preserves source metrics and filters unsupported technologies. The projected score measures the generated suggestions before user edits and uses the same rules as the baseline, including counting each requirement once. The reviewed browser draft keeps structured selections and resolved source chunks so original passages outside the review, including education and certifications, remain available for export.
 
-The Part 4 preview and download requests use the same finalized payload derived from the reviewed draft. Education, certifications, extracurricular activities, achievements, and additional information are separate optional sections from the source chunks. Documents use one text column, standard section headings, and explicit hanging-indent bullets. Contact details and profile links share the header row. Original profile destinations remain clickable when the uploaded PDF provides them. Export generation runs in memory and requires neither a browser nor Gemini. The responsive preview shows the exported content while each file uses its own page wrapping and page breaks.
+The Resume Studio starts from the reviewed draft and stores saved canvas edits separately from the AI review. The canvas and downloads share the finalized payload, typography sizes, accent palette, and section order. PDF and DOCX use single-column A4 layouts, standard section headings, explicit hanging-indent bullets, and clickable profile links. The page estimate uses the PDF renderer. The live ATS estimate rescores the visible draft using the last Role Fit result and does not call Gemini on each edit. Word handles final wrapping and pagination on the viewer's system. PDF uses Helvetica, Carlito, or Times Roman for the selected font family. Carlito is metrically compatible with Calibri. [Fontsource Carlito notes](https://fontsource.org/fonts/carlito/about)
 
 ## MongoDB schemas
 
