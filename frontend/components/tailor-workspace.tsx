@@ -1,11 +1,14 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState } from "react";
+import type { SavedScan, TailorCompletion } from "../../shared/account.js";
 import type { TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
 import type { AnalysisResult } from "../lib/analysis";
+import { saveReview } from "../lib/account";
 import { submitTailoring } from "../lib/api";
-import { buildReview, reviewItems, type Decision, type ResumeReview } from "../lib/tailor";
+import { buildReview, cleanSuggestedSkills, finalResumePayload, reviewItems, type Decision, type ResumeReview } from "../lib/tailor";
 import { AnalysisResults } from "./analysis-results";
+import { ResumeExport } from "./resume-export";
 
 function HighlightedText({ text, keywords }: { text: string; keywords: string[] }) {
   if (!keywords.length) return text;
@@ -45,6 +48,7 @@ function DiffCard({
         <textarea
           className="description inline-edit"
           aria-label={"Edit " + title}
+          maxLength={10_000}
           value={decision.text ?? item.rewritten}
           onChange={(event) => onDecision({ mode: "edit", text: event.target.value })}
         />
@@ -162,14 +166,44 @@ function DiffReview({
   );
 }
 
-export function TailorWorkspace({ analysis }: { analysis: AnalysisResult }) {
-  const [tab, setTab] = useState<"gap" | "review">("gap");
-  const [result, setResult] = useState<TailoredResumeResult | null>(null);
-  const [review, setReview] = useState<ResumeReview | null>(null);
+export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountError }: {
+  analysis: AnalysisResult;
+  token?: string;
+  saved?: SavedScan;
+  onComplete: (result: TailorCompletion) => void;
+  onAccountError: (error: unknown) => void;
+}) {
+  const [tab, setTab] = useState<"gap" | "review" | "export">(saved ? "review" : "gap");
+  const [result, setResult] = useState<TailoredResumeResult | null>(() =>
+    saved ? cleanSuggestedSkills(saved.tailoredResult) : null);
+  const [review, setReview] = useState<ResumeReview | null>(() => result ?
+    buildReview(result, analysis.chunks, saved?.review?.decisions, saved?.review?.selectedSkills) : null);
+  const [savedId, setSavedId] = useState(saved?.id);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const activeRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => activeRequest.current?.abort(), []);
+  const saveRevision = useRef(0);
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    saveRevision.current++;
+  }, []);
+
+  function commitReview(next: ResumeReview) {
+    setReview(next);
+    if (!token || !savedId) return;
+    const revision = ++saveRevision.current;
+    setSaveStatus("saving");
+    void saveReview(token, savedId, { decisions: next.decisions, selectedSkills: next.selectedSkills })
+      .then(() => {
+        if (revision === saveRevision.current) setSaveStatus("saved");
+      })
+      .catch((failure: unknown) => {
+        if (revision !== saveRevision.current) return;
+        setSaveStatus("error");
+        onAccountError(failure);
+      });
+  }
 
   async function generate() {
     if (activeRequest.current) return;
@@ -178,13 +212,18 @@ export function TailorWorkspace({ analysis }: { analysis: AnalysisResult }) {
     setError("");
     setPending(true);
     try {
-      const tailored = await submitTailoring(analysis, controller.signal);
+      const tailored = await submitTailoring(analysis, controller.signal, token);
       if (controller.signal.aborted) return;
       setResult(tailored);
+      setSavedId(tailored.savedScanId);
+      onComplete(tailored);
       setReview(buildReview(tailored, analysis.chunks));
       setTab("review");
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Tailoring could not be completed.");
+      if (!controller.signal.aborted) {
+        setError(failure instanceof Error ? failure.message : "Tailoring could not be completed.");
+        onAccountError(failure);
+      }
     } finally {
       activeRequest.current = null;
       if (!controller.signal.aborted) setPending(false);
@@ -198,14 +237,26 @@ export function TailorWorkspace({ analysis }: { analysis: AnalysisResult }) {
         <button className="review-button" type="button" aria-pressed={tab === "review"} disabled={!result} onClick={() => setTab("review")}>
           Tailored Diff Review
         </button>
+        <button className="review-button" type="button" aria-pressed={tab === "export"} disabled={!review} onClick={() => setTab("export")}>
+          Preview &amp; Export Resume
+        </button>
       </div>
-      {tab === "review" && result && review ? (
+      {saveStatus === "error" && review ? (
+        <p className="account-error" role="alert">Your review could not be saved.{" "}
+          <button className="text-action" type="button" onClick={() => commitReview(review)}>Retry save</button>
+        </p>
+      ) : saveStatus !== "idle" && (
+        <p className="text-xs text-[var(--muted)]" role="status">{saveStatus === "saving" ? "Saving review…" : "Review saved"}</p>
+      )}
+      {tab === "export" && review ? (
+        <ResumeExport resume={finalResumePayload(review.finalResumeState)} />
+      ) : tab === "review" && result && review ? (
         <DiffReview result={result} review={review}
-          onDecision={(id, decision) => setReview((current) => current && buildReview(result, analysis.chunks,
-            { ...current.decisions, [id]: decision }, current.selectedSkills))}
-          onSkill={(keyword, selected) => setReview((current) => current && buildReview(result, analysis.chunks,
-            current.decisions, selected ? [...current.selectedSkills, keyword] : current.selectedSkills.filter((item) => item !== keyword)))}
-          onBulk={(useSuggestions) => setReview(buildReview(result, analysis.chunks,
+          onDecision={(id, decision) => commitReview(buildReview(result, analysis.chunks,
+            { ...review.decisions, [id]: decision }, review.selectedSkills))}
+          onSkill={(keyword, selected) => commitReview(buildReview(result, analysis.chunks,
+            review.decisions, selected ? [...review.selectedSkills, keyword] : review.selectedSkills.filter((item) => item !== keyword)))}
+          onBulk={(useSuggestions) => commitReview(buildReview(result, analysis.chunks,
             useSuggestions ? {} : Object.fromEntries(reviewItems(result).map(({ id }) => [id, { mode: "original" }])),
             useSuggestions ? result.skills.suggestedAdditions : []))}
         />

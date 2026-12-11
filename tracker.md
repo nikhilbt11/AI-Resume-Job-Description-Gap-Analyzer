@@ -29,14 +29,22 @@
 - [x] Verify strict TypeScript, production builds, and API and browser flows using controlled provider responses.
 - [x] Verify live Gemini analysis and tailoring end to end using a synthetic resume.
 
-## Part 4 · Export
+## Part 4 · Live preview and document export
 
-- [ ] Export the approved resume as ATS-friendly PDF and DOCX.
+- [x] Remove contact headers from tailored summaries and prevent boilerplate skill footers in bullets.
+- [x] Add a shared finalized resume payload and validated PDF and DOCX download endpoints.
+- [x] Generate single-column files with selectable text, standard headings, and conventional bullets.
+- [x] Add the live preview, binary downloads, progress indicators, and error feedback.
+- [x] Verify both builds, document integrity, PDF page breaks, and browser downloads with reviewed edits and skills.
 
 ## Part 5 · Accounts and credits
 
-- [ ] Add sign-in, MongoDB persistence, three starter credits, and balance display.
-- [ ] Implement the credit ledger and retry-safe scan debits.
+- [x] Polish preview, PDF, and DOCX section order, project tech stacks, and certification and bullet parsing.
+- [x] Add MongoDB startup and typed User, Scan, and Transaction schemas.
+- [x] Add JWT registration, login, profile, and three welcome credits.
+- [x] Enforce the guest allowance and retry-safe atomic credit debits after successful tailoring.
+- [x] Add account controls and private scan history with review restoration, deletion, and re-export.
+- [x] Verify strict TypeScript, production builds, isolated MongoDB behavior, and browser review and downloads with controlled Gemini responses.
 
 ## Part 6 · Payments and release
 

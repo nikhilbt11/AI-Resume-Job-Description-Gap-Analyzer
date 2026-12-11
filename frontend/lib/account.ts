@@ -1,0 +1,91 @@
+import type { AccountSession, AccountUser, SavedReview, SavedScan, ScanListItem } from "../../shared/account.js";
+import { request } from "./api";
+import { isAnalysisResult, isRecord } from "./analysis";
+import { isTailoredResumeResult } from "./tailor";
+
+export const sessionKey = "resume-gap.account-token";
+const reviewWrites = new Map<string, { pending: SavedReview | undefined; done: Promise<void> }>();
+
+function isUser(value: unknown): value is AccountUser {
+  return isRecord(value) && typeof value.id === "string" && typeof value.name === "string" &&
+    typeof value.email === "string" && typeof value.credits === "number" && Number.isInteger(value.credits) &&
+    value.credits >= 0 && (value.bypassLimit === undefined || value.bypassLimit === true);
+}
+
+function isScanItem(value: unknown): value is ScanListItem {
+  return isRecord(value) && typeof value.id === "string" && typeof value.roleTitle === "string" &&
+    typeof value.companyOrTag === "string" && typeof value.baselineScore === "number" &&
+    typeof value.projectedScore === "number" && typeof value.createdAt === "string";
+}
+
+function isSavedReview(value: unknown): value is SavedReview {
+  return isRecord(value) && isRecord(value.decisions) && Array.isArray(value.selectedSkills) &&
+    value.selectedSkills.every((item: unknown) => typeof item === "string") &&
+    Object.values(value.decisions).every((decision: unknown) => isRecord(decision) &&
+      (decision.mode === "accept" || decision.mode === "original" || decision.mode === "edit") &&
+      (decision.text === undefined || typeof decision.text === "string"));
+}
+
+function isSavedScan(value: unknown): value is SavedScan {
+  return isRecord(value) && typeof value.jdText === "string" && isAnalysisResult(value.analysis) &&
+    isTailoredResumeResult(value.tailoredResult) && (value.review === null || isSavedReview(value.review)) && isScanItem(value);
+}
+
+function authorized(token: string) {
+  return { Authorization: "Bearer " + token };
+}
+
+export async function authenticate(
+  mode: "login" | "register", input: { email: string; password: string; name?: string }, signal: AbortSignal,
+): Promise<AccountSession> {
+  const data = await request("/api/auth/" + mode, signal, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+  });
+  if (!isRecord(data) || typeof data.token !== "string" || !isUser(data.user)) throw new Error("Unexpected sign-in response.");
+  return { token: data.token, user: data.user };
+}
+
+export async function currentUser(token: string, signal: AbortSignal): Promise<AccountUser> {
+  const data = await request("/api/auth/me", signal, { headers: authorized(token) });
+  if (!isUser(data)) throw new Error("Unexpected account response.");
+  return data;
+}
+
+export async function listScans(token: string, signal: AbortSignal): Promise<ScanListItem[]> {
+  const data = await request("/api/scans", signal, { headers: authorized(token) });
+  if (!Array.isArray(data) || !data.every(isScanItem)) throw new Error("Unexpected scan history response.");
+  return data;
+}
+
+export async function getScan(token: string, id: string, signal: AbortSignal): Promise<SavedScan> {
+  await reviewWrites.get(id)?.done.catch(() => {});
+  const data = await request("/api/scans/" + encodeURIComponent(id), signal, { headers: authorized(token) });
+  if (!isSavedScan(data)) throw new Error("Unexpected saved scan response.");
+  return data;
+}
+
+export async function deleteScan(token: string, id: string, signal: AbortSignal) {
+  await reviewWrites.get(id)?.done.catch(() => {});
+  await request("/api/scans/" + encodeURIComponent(id), signal, { method: "DELETE", headers: authorized(token) });
+}
+
+export function saveReview(token: string, id: string, review: SavedReview) {
+  const writing = reviewWrites.get(id);
+  if (writing) {
+    writing.pending = review;
+    return writing.done;
+  }
+  const queue: { pending: SavedReview | undefined; done: Promise<void> } = { pending: review, done: Promise.resolve() };
+  queue.done = Promise.resolve().then(async () => {
+    while (queue.pending) {
+      const update = queue.pending;
+      queue.pending = undefined;
+      await request("/api/scans/" + encodeURIComponent(id) + "/review", new AbortController().signal, {
+        method: "PATCH", headers: { ...authorized(token), "Content-Type": "application/json" },
+        body: JSON.stringify(update),
+      });
+    }
+  }).finally(() => reviewWrites.delete(id));
+  reviewWrites.set(id, queue);
+  return queue.done;
+}

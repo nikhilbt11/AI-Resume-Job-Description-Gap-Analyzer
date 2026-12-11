@@ -2,10 +2,10 @@ import type { ErrorRequestHandler } from "express";
 
 export type ApiResponse<T = never> =
   | { success: true; message: string; data: T }
-  | { success: false; message: string };
+  | { success: false; message: string; code?: string };
 
 export class HttpError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(public readonly status: number, message: string, public readonly code?: string) {
     super(message);
   }
 }
@@ -17,7 +17,7 @@ export const handleError: ErrorRequestHandler = (error: unknown, _request, respo
   }
 
   if (error instanceof HttpError) {
-    response.status(error.status).json({ success: false, message: error.message } satisfies ApiResponse);
+    response.status(error.status).json({ success: false, message: error.message, code: error.code } satisfies ApiResponse);
     return;
   }
 

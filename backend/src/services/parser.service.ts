@@ -15,6 +15,14 @@ const headings = new Map([
   ["technical skills", "Skills"],
   ["education", "Education"],
   ["certifications", "Certifications"],
+  ["certification", "Certifications"],
+  ["certificates", "Certifications"],
+  ["licenses & certifications", "Certifications"],
+  ["achievements", "Achievements"],
+  ["awards & achievements", "Achievements"],
+  ["additional information", "Additional Information"],
+  ["extra curricular activities", "Extra-Curricular Activities"],
+  ["extracurricular activities", "Extra-Curricular Activities"],
 ]);
 const maxPages = 15;
 const maxTextLength = 40_000;
@@ -24,6 +32,13 @@ const minChunkLength = 100;
 const overlapLength = 120;
 export const resumeBulletMarker = /^(?:[•●▪◦‣]\s*|[-*]\s+|\d{1,3}[.)]\s+)/u;
 export const resumeActionStart = /^(?:Achieved|Added|Analyzed|Applied|Assisted|Automated|Built|Collaborated|Configured|Contributed|Coordinated|Created|Deployed|Designed|Developed|Delivered|Documented|Enhanced|Established|Implemented|Improved|Integrated|Introduced|Launched|Led|Leveraged|Maintained|Managed|Migrated|Monitored|Optimized|Organized|Produced|Reduced|Resolved|Reviewed|Shipped|Supported|Tested|Tracked|Used|Utilized|Worked|Wrote)\b/u;
+const inlineBullet = new RegExp("(?<=\\.)\\s+(?=" + resumeActionStart.source.slice(1) + ")", "u");
+export const durationBadge = /^\d+\s*(?:days?|months?)$/i;
+export const contactEmail = /[\w.+-]+@[\w.-]+\.[\p{L}]{2,}/iu;
+export const headerExperience = /\b(?:i\s*t\s+|total\s+|work\s+)?experience\s*:\s*\d+(?:\.\d+)?\s*(?:years?|months?)\b/iu;
+export const linkedinLabel = /\bl\s*i\s*n\s*k\s*e\s*d\s*i\s*n\b/iu;
+export const githubLabel = /\bg\s*i\s*t\s*h\s*u\s*b\b/iu;
+const jobSections = ["Resume", "Experience", "Work Experience", "Projects"];
 const duration = /(?:\s+[|·–—-]\s+|\s+)\d+(?:\.\d+)?\s+(?:days?|weeks?|months?|years?)$/i;
 const repeatedDuration = /(\s+(\d+(?:\.\d+)?\s+(?:days?|weeks?|months?|years?)))\s+\2$/i;
 const yearRange = /\b(?:19|20)\d{2}\s*(?:[-‐‑–—−]|to)\s*(?:(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}|present|current)\b/i;
@@ -31,17 +46,20 @@ const techStackLine = /^(?:tech(?:nology)? stack|technologies used|tools used|te
 const titleWords = /^[\p{Lu}][\p{L}\p{N}+#.'()/&-]*(?:\s+(?:\(?[\p{Lu}\p{N}][\p{L}\p{N}+#.'()/&-]*|and|of|for|at|in|the|with)){1,11}$/u;
 
 export function resumeEntryHeading(line: string, nextLine = "", section = "Resume") {
-  if (section === "Summary" || section === "Skills" || section === "Education" || section === "Certifications") return false;
+  if (!jobSections.includes(section)) return false;
   if (!line || resumeBulletMarker.test(line) || resumeActionStart.test(line) || techStackLine.test(line) ||
       /^(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}\s*(?:[-‐‑–—−]|to)\s*/i.test(line) ||
       /^present$/i.test(line)) return false;
   return /\s+[-–—]\s+|\|/u.test(line) || /\(professional project\)/i.test(line) ||
-    techStackLine.test(nextLine) || titleWords.test(line) || (section === "Projects" && duration.test(line));
+    techStackLine.test(nextLine) || (!/[.!?]$/.test(line) && titleWords.test(line)) ||
+    (section === "Projects" && (duration.test(line) ||
+      (/^[\p{Lu}][\p{L}\p{N}.+-]*[\p{L}\p{N}]$/u.test(line) &&
+        (resumeBulletMarker.test(nextLine) || resumeActionStart.test(nextLine)))));
 }
 
 export function resumeEntryBoundary(line: string, nextLine = "", section = "Resume") {
   return yearRange.test(line) || /\bPresent\b/.test(line) || /^present$/i.test(line) || techStackLine.test(line) ||
-    (["Resume", "Experience", "Work Experience", "Projects"].includes(section) && /\s+[-–—]\s+|\|/u.test(line)) ||
+    (jobSections.includes(section) && /\s+[-–—]\s+|\|/u.test(line)) ||
     resumeEntryHeading(line, nextLine, section);
 }
 
@@ -59,26 +77,41 @@ export function cleanProjectTitle(text: string) {
   return collapseProjectHeader(text.trim()).replace(duration, "").trim();
 }
 
+export function isContactRow(line: string) {
+  return contactEmail.test(line) && (line.includes("|") || headerExperience.test(line) || /(?:\+\d[\d ().-]{7,}\d)/.test(line));
+}
+
+function supplementaryEntry(line: string, section: string) {
+  if (section === "Education") return /^(?:19|20)\d{2}\b/.test(line);
+  if (section === "Additional Information") return /^[\p{L}][\p{L} &-]{1,40}:/u.test(line);
+  return ["Certifications", "Achievements", "Extra-Curricular Activities"].includes(section) && titleWords.test(line);
+}
+
 function normalizeParagraphs(lines: string[], section: string): string {
+  const sourceLines = ["Experience", "Work Experience", "Projects"].includes(section)
+    ? lines.flatMap((line) => line.split(inlineBullet)) : lines;
   const paragraphs: string[] = [];
   let previous = "";
   let blank = false;
   let inBullet = false;
   let afterEntryBoundary = false;
-  const hasEntries = ["Resume", "Experience", "Work Experience", "Projects"].includes(section);
-  for (const [index, line] of lines.entries()) {
+  let afterContact = false;
+  const hasEntries = jobSections.includes(section);
+  for (const [index, line] of sourceLines.entries()) {
     if (!line) {
       blank = true;
       continue;
     }
     const text = section === "Projects" && !resumeBulletMarker.test(line) ? collapseProjectHeader(line) : line;
     const marker = resumeBulletMarker.test(text);
+    const contact = (section === "Resume" || section === "Summary") && isContactRow(text);
     let nextIndex = index + 1;
-    while (nextIndex < lines.length && !lines[nextIndex]) nextIndex++;
-    const entryBoundary = !marker && (text !== line || resumeEntryBoundary(text, lines[nextIndex], section));
+    while (nextIndex < sourceLines.length && !sourceLines[nextIndex]) nextIndex++;
+    const entryBoundary = !marker && (text !== line || supplementaryEntry(text, section) ||
+      resumeEntryBoundary(text, sourceLines[nextIndex], section));
     const newBullet = marker || (!entryBoundary && resumeActionStart.test(text) &&
       (/[.!?][”"')\]]*$/.test(previous) || (hasEntries && (afterEntryBoundary || paragraphs.length === 0))));
-    if (paragraphs.length === 0 || newBullet || entryBoundary || (blank && !inBullet)) {
+    if (paragraphs.length === 0 || newBullet || entryBoundary || contact || afterContact || (blank && !inBullet)) {
       paragraphs.push((blank && !newBullet && paragraphs.length ? "\n" : "") + text);
       inBullet = newBullet;
     } else {
@@ -88,9 +121,10 @@ function normalizeParagraphs(lines: string[], section: string): string {
     }
     previous = text;
     afterEntryBoundary = entryBoundary;
+    afterContact = contact;
     blank = false;
   }
-  return paragraphs.join("\n").trim();
+  return paragraphs.map((line) => section === "Additional Information" ? line.replace(/,+\s*$/, "") : line).join("\n").trim();
 }
 
 function chunkText(content: string, overlap: number): string[] {
@@ -128,14 +162,15 @@ export function chunkResume(text: string): ResumeChunk[] {
     .replace(/\u00ad *\n */g, "")
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f\u00ad]/g, "")
     .split("\n")
-    .map((line) => line.replace(/[^\S\n]+/g, " ").trim());
+    .map((line) => line.replace(/[^\S\n]+/g, " ").trim())
+    .filter((line) => !durationBadge.test(line));
 
   const sections: { name: string; lines: string[] }[] = [{ name: "Resume", lines: [] }];
   let section = sections[0];
   for (const line of lines) {
     const separator = line.indexOf(":");
     const label = separator < 0 ? line : line.slice(0, separator).trim();
-    const name = headings.get(label.toLowerCase());
+    const name = headings.get(label.toLowerCase().replace(/[-‐‑–]+/g, " ").replace(/\s+/g, " "));
     if (name) {
       section = { name, lines: separator < 0 ? [] : [line.slice(separator + 1).trim()] };
       sections.push(section);
@@ -165,6 +200,21 @@ export async function parseResume(buffer: Buffer): Promise<ResumeChunk[]> {
       throw new HttpError(422, "Use a resume PDF with 15 pages or fewer.");
     }
     text = extracted.pages.map((page) => page.text).join("\n\n").trim();
+    const header = text.split("\n").slice(0, 12).find(isContactRow);
+    if (header && (linkedinLabel.test(header) || githubLabel.test(header))) {
+      // Some PDFs print spaced social labels and store the destinations only as annotations.
+      const firstPage = await parser.getInfo({ first: 1, parsePageInfo: true }).catch(() => undefined);
+      const profiles = firstPage?.pages.find(({ pageNumber }) => pageNumber === 1)?.links ?? [];
+      const urls = profiles.flatMap(({ url }) => {
+        const parsed = URL.parse(url);
+        if (parsed?.protocol !== "https:" && parsed?.protocol !== "http:") return [];
+        if (parsed.username || parsed.password || parsed.pathname === "/") return [];
+        const host = parsed.hostname.replace(/^www\./, "");
+        const printed = host === "linkedin.com" ? linkedinLabel : host === "github.com" ? githubLabel : null;
+        return printed?.test(header) && !header.includes(parsed.href) ? [parsed.href] : [];
+      });
+      if (urls.length) text = text.replace(header, (line) => line + " | " + [...new Set(urls)].join(" | "));
+    }
   } catch (error) {
     if (error instanceof HttpError) throw error;
     if (error instanceof PasswordException) {

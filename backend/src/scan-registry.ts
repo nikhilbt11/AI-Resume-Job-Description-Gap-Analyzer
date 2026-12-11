@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import { ipKeyGenerator } from "express-rate-limit";
+import type { ScanAnalysis } from "../../shared/account.js";
 import type { TailorRequest } from "../../shared/tailor.js";
 import { HttpError } from "./api.js";
 
-function fingerprint(payload: TailorRequest) {
-  const normalized = JSON.stringify(payload, (_key, value: unknown) => {
+export function fingerprint(payload: TailorRequest) {
+  const { scanId, chunks, jdSummary, missingKeywords, matchedKeywords } = payload;
+  const normalized = JSON.stringify({ scanId, chunks, jdSummary, missingKeywords, matchedKeywords }, (_key, value: unknown) => {
     if (value && typeof value === "object" && !Array.isArray(value)) {
       return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
     }
@@ -12,32 +15,61 @@ function fingerprint(payload: TailorRequest) {
   return createHash("sha256").update(normalized).digest("hex");
 }
 
+type ScanOwner = { userId: string } | { guestId: string; ipKey: string };
+type PendingScan = {
+  digest: string;
+  baselineScore: number;
+  expiresAt: number;
+  busy: boolean;
+  owner: ScanOwner;
+  account?: { jdText: string; roleTitle: string; companyOrTag: string };
+};
+
+export function guestOwner(guestId: string, ip: string | undefined): ScanOwner {
+  if (!ip) throw new HttpError(503, "Could not establish guest eligibility. Try again later.");
+  return { guestId, ipKey: ipKeyGenerator(ip) };
+}
+
 export function createScanRegistry() {
-  const scans = new Map<string, { digest: string; baselineScore: number; expiresAt: number; busy: boolean }>();
+  const scans = new Map<string, PendingScan>();
   const ttl = 24 * 60 * 60 * 1000;
   const maxScans = 10_000;
 
   return {
-    record(payload: TailorRequest, baselineScore: number) {
+    record(analysis: ScanAnalysis, owner: ScanOwner, jdText: string, companyOrTag: string) {
       const now = Date.now();
       for (const [id, scan] of scans) {
         if (scan.expiresAt > now) break;
-        scans.delete(id);
+        if (!scan.busy) scans.delete(id);
       }
       if (scans.size >= maxScans) {
-        const oldest = scans.keys().next().value;
-        if (oldest) scans.delete(oldest);
+        const evictable = [...scans].find(([, scan]) => !scan.busy);
+        if (!evictable) throw new HttpError(503, "Too many scans are in progress. Try again shortly.");
+        scans.delete(evictable[0]);
       }
-      scans.set(payload.scanId, { digest: fingerprint(payload), baselineScore, expiresAt: now + ttl, busy: false });
+      scans.set(analysis.scanId, {
+        digest: fingerprint(analysis), baselineScore: analysis.baselineScore, expiresAt: now + ttl, busy: false, owner,
+        account: "userId" in owner ? { jdText, companyOrTag, roleTitle: analysis.roleTitle } : undefined,
+      });
     },
-    reserve(payload: TailorRequest) {
+    reserve(payload: TailorRequest, userId: string | undefined, ip: string | undefined) {
       const scan = scans.get(payload.scanId);
-      if (!scan || scan.expiresAt <= Date.now() || scan.digest !== fingerprint(payload)) {
-        throw new HttpError(404, "The original scan is unavailable or the analysis data has changed. Start a new scan.");
+      const allowed = scan && ("userId" in scan.owner ? scan.owner.userId === userId
+        : !userId && ip && scan.owner.ipKey === ipKeyGenerator(ip));
+      if (!scan || !allowed || scan.expiresAt <= Date.now() || scan.digest !== fingerprint(payload)) {
+        throw new HttpError(404, "This analysis is unavailable for the current session. Start a new scan.");
       }
       if (scan.busy) throw new HttpError(409, "A tailored resume is already being generated for this scan.");
       scan.busy = true;
-      return { baselineScore: scan.baselineScore, release: () => { scan.busy = false; } };
+      return {
+        baselineScore: scan.baselineScore,
+        owner: scan.owner,
+        account: scan.account,
+        release: (completed: boolean) => {
+          if (completed && "userId" in scan.owner) scans.delete(payload.scanId);
+          else scan.busy = false;
+        },
+      };
     },
   };
 }

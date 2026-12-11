@@ -7,11 +7,15 @@ Current flow
 
   Browser (Next.js App Router)
     PDF file, job description, analysis, and reviewed resume draft in React state
+    Live paper preview reads the finalized resume payload
     Guest UUID in browser storage
+    Account bearer token in browser session storage
              |
              | GET /api/health, POST /api/guest/session
              | POST /api/analyze (multipart upload and progress)
              | POST /api/tailor (original scan payload)
+             | /api/auth/* and /api/scans/* (accounts and saved reviews)
+             | POST /api/export/pdf or /api/export/docx (finalized draft)
              v
   Express API (TypeScript)
     CORS, Helmet, JSON parser, JSON error handler
@@ -20,16 +24,16 @@ Current flow
     Gemini -> JD requirements and resume / requirement embeddings
     Cosine similarity + exact keyword evidence -> score and gaps
     Gemini structured proposals -> source checks -> projected coverage
+    Approved resume payload -> PDFKit or docx -> file bytes
+    Accounts, scan history and debit receipts <-> MongoDB via Mongoose
 
-Planned analysis and account flow
+Planned payments flow
 
   Next.js workspace
              |
              v
   Express API
-    Approved edits -> PDF / DOCX export
-    Accounts and credit ledger <-> MongoDB via Mongoose
-    Credit pack checkout <-> Razorpay -> verified webhook -> credit ledger
+    Credit pack checkout <-> Razorpay -> verified webhook -> MongoDB
 ```
 
 ## Folder structure
@@ -37,8 +41,8 @@ Planned analysis and account flow
 ```text
 frontend/
   app/                     App Router layout, homepage, and global styling
-  components/              Workspace, PDF upload, analysis results, and diff review
-  lib/                     Typed API calls, result validation, and guest ID storage
+  components/              Workspace, analysis, review, export preview, and account panels
+  lib/                     Typed API calls, result validation, and account and guest state
   .env.local.example
   package.json
   tsconfig.json
@@ -51,18 +55,28 @@ backend/
     app.ts                 Express setup and health route
     api.ts                 Response types and error handling
     guest.ts               Guest eligibility and rate limiting
+    database.ts            MongoDB connection and index readiness
+    middleware/            Bearer JWT validation
+    models/                User, Scan, and Transaction schemas
+    routes/auth.route.ts      Account registration, sign-in, and profile
+    routes/scans.route.ts     Private history and review drafts
     routes/analyze.route.ts   Multipart ingestion and analysis progress
     routes/tailor.route.ts    Tailoring requests for completed scans
+    routes/export.route.ts    Finalized resume validation and binary download
     scan-registry.ts        Temporary scan fingerprint and baseline score
     services/parser.service.ts    PDF text extraction and section chunking
     services/rag.service.ts       Gemini requirements, embeddings, and scoring
     services/tailor.service.ts    Grounded structured extraction and rewriting
+    services/export.service.ts    Single-column PDF and DOCX layout
+    services/scan-persistence.ts Durable scan results and atomic wallet debits
   .env.example
   package.json
   tsconfig.json
 
 shared/
   tailor.d.ts              Analysis payload and tailoring response types
+  resume-export.d.ts       Final resume payload and supported formats
+  account.d.ts             Account, scan history, and saved review types
 ```
 
 ## Local development
@@ -71,41 +85,49 @@ Use Node.js 22.3 or newer. Open a terminal in each app folder and run `npm ci` a
 
 ## API contracts
 
-The backend uses the envelope `{ success: boolean, message: string, data?: unknown }`. Successful responses include `data`. Errors use HTTP status codes and omit `data`.
+Set `MONGODB_URI` and a random `JWT_SECRET` of at least 32 bytes in the backend environment to enable accounts. Use `DEV_BYPASS_LIMIT=false` when testing real guest quotas or credit debits locally.
+
+JSON responses use the envelope `{ success: boolean, message: string, data?: unknown, code?: string }`. Successful JSON responses include `data`. Errors use HTTP status codes and omit `data`. Successful exports return attachment bytes.
 
 | Status | Endpoint | Request | Success data |
 | --- | --- | --- | --- |
 | Implemented | `GET /api/health` | None | `{ status: "ok", uptime: number, timestamp: string }`, with uptime in seconds and timestamp in ISO 8601 |
 | Implemented | `POST /api/guest/session` | JSON `{ guestId: string }` with a v4 UUID | `{ guestId: string, scansRemaining: 0 \| 1, bypassLimit?: true }` |
-| Implemented | `POST /api/analyze` | Multipart fields `resume` (PDF up to 5 MB), `jdText` (50–20,000 trimmed characters), and `guestId` (v4 UUID) | Scan ID, role title, 0–100 baseline score, keyword evidence and gaps, resume chunks, and JD summary |
-| Implemented | `POST /api/tailor` | JSON with the original `scanId`, `chunks`, `jdSummary`, `matchedKeywords`, and `missingKeywords` | Structured resume, source ranges, original and projected scores, newly covered keywords, and skill evidence |
-| Planned | `GET /api/analyses/:id` | Owner session | Match score, keyword gaps, evidence, and rewrite suggestions |
-| Planned | `POST /api/analyses/:id/export` | Format and approved edits | Downloadable PDF or DOCX |
-| Planned | `GET /api/credits` | Account session | Current credit balance |
+| Implemented | `POST /api/analyze` | Multipart fields `resume` (PDF up to 5 MB), `jdText` (50–20,000 trimmed characters), and `guestId` (v4 UUID) or account bearer token | Scan ID, role title, 0–100 baseline score, keyword evidence and gaps, resume chunks, and JD summary |
+| Implemented | `POST /api/tailor` | JSON with the original `scanId`, `chunks`, `jdSummary`, `matchedKeywords`, and `missingKeywords` | Structured resume, evidence, projected score, and optional saved scan ID and live credits |
+| Implemented | `POST /api/auth/register` | JSON name, email, and password | Bearer token and new user profile with three credits |
+| Implemented | `POST /api/auth/login` | JSON email and password | Bearer token and user profile |
+| Implemented | `GET /api/auth/me` | Account bearer token | User profile and live credit balance |
+| Implemented | `GET /api/scans` | Account bearer token | Owner's completed scans, newest first |
+| Implemented | `GET /api/scans/:id` | Account bearer token | Full analysis, tailored resume, and saved review |
+| Implemented | `PATCH /api/scans/:id/review` | Account bearer token, decisions and selected skills | Review saved |
+| Implemented | `DELETE /api/scans/:id` | Account bearer token | Scan deleted |
+| Implemented | `POST /api/export/pdf` | JSON finalized resume payload | `Tailored_Resume.pdf` with `application/pdf` |
+| Implemented | `POST /api/export/docx` | JSON finalized resume payload | `Tailored_Resume.docx` with the Word MIME type |
 | Planned | `POST /api/payments/orders` | Account session and credit pack ID | Razorpay checkout order |
 | Planned | `POST /api/payments/webhook` | Signed Razorpay event | Event acknowledgement |
 
-The guest session route allows up to 60 requests per IP key per 15 minutes and analysis allows 30. The first valid guest ID at an IP key gets a 24-hour eligibility slot. It belongs to that guest and IP key. Session checks report zero scans while the scan is reserved or after it succeeds. The analysis endpoint returns `409` for a concurrent submission from the same guest and `429` when the allowance is unavailable. A failed or interrupted analysis releases its reservation. IPv6 keys use the rate limiter's default /56 subnet. State resets when the process restarts. Express uses the direct socket IP by default. Deploying behind a reverse proxy will require a trust configuration matching the proxy topology and a shared limiter across instances.
+The guest session route allows up to 60 requests per IP key per 15 minutes and analysis allows 30. The first valid guest ID at an IP key gets a 24-hour eligibility slot. A successful tailoring response consumes the slot. A concurrent guest submission returns `409`. An exhausted allowance returns `403 GUEST_LIMIT_REACHED`. An account with no credits receives `402 INSUFFICIENT_CREDITS`. IPv6 keys use the default /56 subnet. Guest state resets when the process restarts. Express uses the direct socket IP. A multi-instance deployment behind a reverse proxy requires a shared limiter and proxy trust settings that match the deployment.
 
 The default analysis response is JSON with a regular HTTP error status if analysis fails. Send `Accept: application/x-ndjson` to receive progress events with the stages `extracting`, `embedding`, and `scoring`. The last line carries the standard JSON response envelope. Errors that occur after streaming begins appear as a failure envelope on the last line.
 
-PDF ingestion works in memory with selectable text. It supports up to 15 pages, 40,000 extracted characters, and 64 chunks. Recognized headings keep chunks within sections. Resumes without recognized headings use overlapping text windows. The API sends the JD to Gemini 3.5 Flash-Lite for structured requirement extraction and sends JD requirements and resume chunks to Gemini Embedding 2. The app does not persist PDFs, extracted text, or scan results.
+PDF ingestion works in memory with selectable text. It supports up to 15 pages, 40,000 extracted characters, and 64 chunks. Recognized headings keep chunks within sections. Resumes without recognized headings use overlapping text windows. The API sends the JD to Gemini 3.5 Flash-Lite for structured requirement extraction and sends JD requirements and resume chunks to Gemini Embedding 2. Account history stores extracted evidence and generated results for completed scans. Uploaded PDFs and guest scans stay in memory.
 
 Exact keyword evidence or a cosine similarity of at least 0.72 counts as a match. A similarity from 0.55 to 0.72 receives half credit and appears as weak coverage. Required skills count three times, responsibilities twice, and preferred skills and domain terms once. Exact terms are deduplicated across categories. Score thresholds are heuristics for this product and do not predict a hiring system's decision.
 
-Tailoring accepts the exact analysis payload for a successful scan. The API keeps a bounded, in-memory fingerprint and baseline score for up to 24 hours. An unavailable or modified scan returns `404`. A concurrent tailoring request for the same scan returns `409`. The route allows 15 requests per IP key per 15 minutes. After a restart, the browser must run a new scan before requesting tailoring again.
+Tailoring accepts the exact analysis payload for a successful scan. The API keeps a bounded, in-memory fingerprint and baseline score for up to 24 hours. An unavailable or modified scan returns `404`. A concurrent tailoring request for the same scan returns `409`. The route allows 15 requests per IP key per 15 minutes. Saved results can be replayed after a restart. Analyses that have never reached tailoring expire when the process restarts.
 
 The parser preserves job headings, date ranges, project titles, and tech-stack lines as separate source lines. The tailoring service verifies model-proposed quotes against those chunks. A grounding pass checks contextual rewrites against the full resume and the section where each claim belongs. Broader skills can be mentioned separately from the work described in a bullet. Direct claims about a technology used in a job or project require evidence from that entry. The API preserves source metrics and filters unsupported technologies. The projected score measures the generated suggestions before user edits and uses the same rules as the baseline, including counting each requirement once. The reviewed browser draft keeps structured selections and resolved source chunks so original passages outside the review, including education and certifications, remain available for export.
 
-## MongoDB schema plan
+The Part 4 preview and download requests use the same finalized payload derived from the reviewed draft. Education, certifications, extracurricular activities, achievements, and additional information are separate optional sections from the source chunks. Documents use one text column, standard section headings, and explicit hanging-indent bullets. Contact details and profile links share the header row. Original profile destinations remain clickable when the uploaded PDF provides them. Export generation runs in memory and requires neither a browser nor Gemini. The responsive preview shows the exported content while each file uses its own page wrapping and page breaks.
+
+## MongoDB schemas
 
 | Collection | Fields and indexes |
 | --- | --- |
-| Users | Unique email or identity-provider subject, account timestamps, credit balance |
-| Guest scans | Guest UUID, derived IP key, window expiry, scan reservation and consumption status. Unique slot key and TTL index on expiry |
-| Analyses | Owner type and ID, idempotency key, processing status, job text, resume evidence references, match and rewrite results, expiry. Unique owner and idempotency key |
-| Credit ledger | User ID, signed credit delta, grant category, unique event or operation key, created timestamp |
-| Payment orders | User ID, pack ID, amount, currency, unique Razorpay order ID, unique payment ID when present, status and timestamps |
+| Users | Unique normalized email, name, bcrypt password hash, credit balance, scan count, debit receipts, and creation time |
+| Scans | Unique analysis UUID, owner, analysis fingerprint, job text, source evidence, ATS scores, tailored result, review draft, and completion state. Indexed by owner, state, and creation time |
+| Transactions | Owner, unique Razorpay order ID, unique payment ID when present, amount in INR, credits, status, and creation time |
 
-Update the credit balance and ledger together in MongoDB and reconcile payment events by order and event IDs. Define TTL and deletion policies for uploaded material and analyses before persistence is introduced.
+A completed tailoring result is staged before the wallet debit. The conditional wallet update decrements the balance and records a receipt in the same MongoDB write. Retrying a scan or opening history can recover a result whose receipt was written before the scan was marked complete. Deleting a scan removes its saved content. Accounts use 24-hour bearer tokens and browser logout clears the local session.
 

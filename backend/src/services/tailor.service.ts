@@ -3,7 +3,10 @@ import type {
   ResumeChunk, SourceRange, TailoredBullet, TailoredResumeResult, TailoredText, TailorRequest,
 } from "../../../shared/tailor.js";
 import { HttpError } from "../api.js";
-import { cleanProjectTitle, resumeActionStart, resumeBulletMarker, resumeEntryBoundary, resumeEntryHeading } from "./parser.service.js";
+import {
+  cleanProjectTitle, contactEmail, durationBadge, githubLabel, headerExperience, isContactRow, linkedinLabel,
+  resumeActionStart, resumeBulletMarker, resumeEntryBoundary, resumeEntryHeading,
+} from "./parser.service.js";
 import {
   comparisonText, createGeminiClient, keywordPattern, providerError, requireGemini, scoreChunks,
 } from "./rag.service.js";
@@ -12,7 +15,6 @@ import { isSkillLabel, preservesSourceFacts, retainsFacts, supportedTerm, tailor
 type Quote = { chunkId: string; original: string };
 type Rewrite = Quote & { rewritten: string };
 type Entry = { heading: Quote; bullets: Rewrite[] };
-type ReviewedPassage = { item: TailoredBullet; entryContext: string };
 type PendingRewrite = { item: TailoredBullet; candidate: string; entryContext: string };
 type Proposal = {
   contactInfo: TailoredResumeResult["contactInfo"];
@@ -76,6 +78,8 @@ const systemInstruction = [
   "Preserve all original claims, qualifications and metrics. Never invent numbers, results, dates, credentials, employers, role titles, responsibilities or unlisted technologies.",
   "Useful terminology equivalences: " + wordingExamples + ". The phrasing examples are safe starting points. Extend them with relevant terms supported elsewhere in the resume.",
   "Use the exact supported JD term where natural. For example, if the source project says services were separated by business function and its stack lists microservices, use 'microservice architecture' while preserving the exact work done.",
+  "Put contact details only in contactInfo. In summary, quote and rewrite the professional prose only. Exclude name, phone, email, location and social links.",
+  "Never append boilerplate such as Related skills include X to bullets. Weave a skill naturally into the relevant action or outcome clause only when the source supports that wording.",
   "Return unchanged wording when there is no useful, grounded improvement. Never force an unrelated term to reach a count.",
   "For each suggested skill, use a technology or skill label of one to three words, such as RESTful APIs, CI/CD or System Design. Quote specific experience or project evidence of actual use. Skip existing skills, negated terms, aspirations and full sentences as labels.",
   "For a project name, provide the title only. Keep any duration or repeated heading text in the exact heading quote only.",
@@ -197,63 +201,129 @@ function phrasingExamples(input: TailorRequest) {
     })).slice(0, 40);
 }
 
-const relatedSkillTopics = [
-  { skill: /react|redux|zustand|context api|typescript|javascript|frontend|component/i,
-    passage: /\b(?:front[- ]?end|ui|interfaces?|dashboards?|screens?|web applications?|state management|components?)\b/i },
-  { skill: /rest|node\.js|express|microservice|back[- ]?end|full[- ]stack|architecture|system design/i,
-    passage: /\b(?:back[- ]?end|full[- ]stack|services?|api|apis|endpoints?|integration|system|web applications?)\b/i },
-  { skill: /docker|ci\/cd|aws|azure|gcp|cloud|git/i,
-    passage: /\b(?:deployments?|release|releases|pipelines?|containers?|infrastructure|cloud|production|automation)\b/i },
-  { skill: /mongodb|postgresql|mysql|database|nosql|sql/i,
-    passage: /\b(?:database|databases|queries|data storage|schema|persistence)\b/i },
-  { skill: /agile|collaboration/i,
-    passage: /\b(?:collaborated|teams?|stakeholders?|sprints?|iterative)\b/i },
-];
+function completeSummaryCoverage(input: TailorRequest, summary: TailoredText, evidence: ReturnType<typeof resumeEvidence>) {
+  if (!summary.source || summary.keywordsAdded.length) return;
+  const priorities = new Set(input.missingKeywords.filter(({ priority }) => priority === "High").map(({ keyword }) => comparisonText(keyword)));
+  const terms = evidence.terms.map(({ keyword }) => keyword).filter((keyword) =>
+    priorities.has(comparisonText(keyword)) && isSkillLabel(keyword) && !/\p{N}/u.test(keyword) &&
+    !keywordPattern(keyword).test(comparisonText(summary.original + " " + summary.rewritten))).slice(0, 3);
+  if (!terms.length) return;
 
-function completeKeywordCoverage(
-  input: TailorRequest, reviewed: ReviewedPassage[], evidence: ReturnType<typeof resumeEvidence>,
-) {
-  const eligible = new Set([
-    ...input.missingKeywords.filter(({ priority }) => priority === "High").map(({ keyword }) => comparisonText(keyword)),
-    ...input.jdSummary.requiredSkills.map(comparisonText),
-  ]);
-  const supported = evidence.terms.map(({ keyword }) => keyword).filter((keyword) =>
-    eligible.has(comparisonText(keyword)) && isSkillLabel(keyword) && !/\p{N}/u.test(keyword));
-  const prioritized = new Set(input.missingKeywords.map(({ keyword }) => comparisonText(keyword)));
-  const ranked = [...supported].sort((a, b) => Number(prioritized.has(comparisonText(b))) - Number(prioritized.has(comparisonText(a))));
+  const formatted = new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(terms);
+  const sentence = /[.!?]$/.test(summary.rewritten) ? summary.rewritten : summary.rewritten + ".";
+  summary.rewritten = sentence + " Skills span " + formatted + ".";
+  summary.keywordsAdded.push(...terms);
+  summary.reason = "Highlighted resume-supported profile skills.";
+}
 
-  function uniqueTerms(item: TailoredBullet) {
-    return ranked.filter((keyword) => !keywordPattern(keyword).test(comparisonText(item.original + " " + item.rewritten)));
+function groundedContact(contactText: string, proposed: TailoredResumeResult["contactInfo"]) {
+  const row = contactText.split("\n").find(isContactRow) ?? "";
+  const parts = row.split("|").map((part) => part.trim());
+  const emailIndex = parts.findIndex((part) => contactEmail.test(part));
+  const location = emailIndex >= 0 ? parts[emailIndex + 1] : undefined;
+  const urls = parts.filter((part) => /^(?:https?:\/\/|www\.)[^\s]+$/iu.test(part));
+  const links = [...new Set([...proposed.links.filter((link) => sourceValue(contactText, link)), ...urls])];
+  for (const [label, pattern, host] of [
+    ["LinkedIn", linkedinLabel, "linkedin.com"], ["GitHub", githubLabel, "github.com"],
+  ] as const) {
+    const matching = links.filter((link) => pattern.test(link) ||
+      URL.parse(link)?.hostname.replace(/^www\./, "") === host);
+    const destination = matching.find((link) => /^https?:\/\//i.test(link));
+    if (!matching.length && !pattern.test(row)) continue;
+    for (const match of matching) links.splice(links.indexOf(match), 1);
+    links.push(destination ?? label);
   }
+  return {
+    name: sourceValue(contactText, proposed.name),
+    email: row.match(contactEmail)?.[0] ?? sourceValue(contactText, proposed.email),
+    phone: parts.find((part) => /^\+?[\d ().-]+$/.test(part) && /^\d{9,15}$/.test(part.replace(/\D/g, ""))) ??
+      sourceValue(contactText, proposed.phone),
+    location: location && !headerExperience.test(location) && !linkedinLabel.test(location) && !githubLabel.test(location) &&
+      !/(?:https?:\/\/|www\.|@)/i.test(location) ? location : sourceValue(contactText, proposed.location),
+    links,
+  };
+}
 
-  function addSkills(item: TailoredBullet, terms: string[], summary: boolean) {
-    const formatted = new Intl.ListFormat("en", { style: "long", type: "conjunction" }).format(terms);
-    const sentence = /[.!?]$/.test(item.rewritten) ? item.rewritten : item.rewritten + ".";
-    item.rewritten = sentence + (summary ? " Relevant skills include " : " Related skills include ") + formatted + ".";
-    item.keywordsAdded.push(...terms);
-    item.reason = "Added resume-supported " + formatted + " as " +
-      (summary ? "profile skills" : "related skills without changing the work described in this bullet") + ".";
+function stripSummaryHeader(text: string, contact: TailoredResumeResult["contactInfo"]) {
+  const values = [contact.name, contact.email, contact.phone, contact.location, ...contact.links].filter(Boolean);
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    let residual = line.trim();
+    for (const value of values) residual = residual.replace(new RegExp(keywordPattern(value).source, "giu"), "");
+    if (/^(?:location|address)\s*:/i.test(residual)) residual = "";
+    residual = residual
+      .replace(new RegExp(headerExperience.source, "giu"), "")
+      .replace(/[\w.+-]+@[\w.-]+\.[\p{L}]{2,}/giu, "")
+      .replace(/(?:https?:\/\/|www\.|(?:linkedin|github)\.com\/)[^\s|]+/giu, "")
+      .replace(/(?:\+?\d[\d ().-]{6,}\d)/g, (value) =>
+        value.replace(/\D/g, "").length >= 9 && !/^(?:19|20)\d{2}\s*[-–]\s*(?:19|20)\d{2}$/.test(value.trim()) ? "" : value)
+      .replace(/\b(?:l\s*i\s*n\s*k\s*e\s*d\s*i\s*n|g\s*i\s*t\s*h\s*u\s*b|e-?mail|phone|mobile|location|portfolio|contact)\b/giu, "")
+      .replace(/[\s|•·,;:()\[\]—–-]+/g, "");
+    if (residual) break;
+    offset = Math.min(text.length, offset + line.length + 1);
   }
+  const rest = text.slice(offset);
+  const trimmed = rest.trimStart();
+  offset += rest.length - trimmed.length;
+  // PDF extraction can flatten a contact row and the first summary line into one line.
+  const fields = [contact.email, contact.phone, ...contact.links].filter(Boolean);
+  const known = (value: string) => keywordPattern(value).source;
+  const labels = /^(?:e-?mail|phone|mobile|location|address|contact)\s*:\s*/i;
+  const signals = [
+    ...fields.map(known),
+    headerExperience.source,
+    "[\\w.+-]+@[\\w.-]+\\.[\\p{L}]{2,}",
+    "(?:https?://|www\\.|(?:linkedin|github)\\.com/)[^\\s|]+",
+    "\\b(?:l\\s*i\\s*n\\s*k\\s*e\\s*d\\s*i\\s*n|g\\s*i\\s*t\\s*h\\s*u\\s*b)\\b",
+  ];
+  const signal = new RegExp("^(?:" + signals.join("|") + ")", "iu");
+  const labelsOnly = [contact.name, contact.location].filter(Boolean);
+  const neutral = labelsOnly.length ? new RegExp("^(?:" + labelsOnly.map(known).join("|") + ")", "iu") : null;
+  let cursor = 0;
+  let contactFound = false;
+  while (cursor < trimmed.length) {
+    const remaining = trimmed.slice(cursor);
+    const separator = remaining.match(/^[\s|•·,;:—–]+/u)?.[0] ?? "";
+    const tokenStart = cursor + separator.length;
+    const token = trimmed.slice(tokenStart);
+    const label = token.match(labels)?.[0] ?? "";
+    const value = token.slice(label.length);
+    const found = value.match(signal)?.[0];
+    const match = found ?? (neutral ? value.match(neutral)?.[0] : undefined);
+    if (!match) break;
+    contactFound ||= Boolean(found || label);
+    cursor = tokenStart + label.length + match.length;
+  }
+  if (contactFound) {
+    const separator = trimmed.slice(cursor).match(/^[\s|•·,;:—–]+/u)?.[0] ?? "";
+    offset += cursor + separator.length;
+  }
+  return { text: text.slice(offset).trimEnd(), offset };
+}
 
-  const summary = reviewed.find(({ item }) => item.id === "summary")?.item;
-  if (summary && !summary.keywordsAdded.length) {
-    const terms = uniqueTerms(summary).slice(0, 3);
-    if (terms.length) addSkills(summary, terms, true);
+function stripSkillsFooter(rewritten: string) {
+  const footer = /(?:^|\s+|[;,—–]\s*)(?:(?:related|relevant|additional|broader|other)\s+(?:technical\s+)?skills\s+(?:include|are|such as|cover)|skills\s+(?:include|such as)\s*:?)\b/i;
+  const match = footer.exec(rewritten);
+  return match ? rewritten.slice(0, match.index).trimEnd() : rewritten;
+}
+
+function unheadedSummary(chunks: ResumeChunk[]) {
+  if (chunks.some(({ section }) => section === "Summary")) return undefined;
+  for (const { id, section, content } of chunks) {
+    if (section !== "Resume") break;
+    const lines = content.split("\n");
+    const contact = lines.findIndex(isContactRow);
+    if (contact < 0) continue;
+    let start = lines.slice(0, contact + 1).join("\n").length + 1;
+    for (const line of lines.slice(contact + 1)) {
+      if (!line.trim()) { start += line.length + 1; continue; }
+      if (line.length >= 40 && !resumeEntryHeading(line, "", section) && !resumeBulletMarker.test(line)) {
+        return { line, source: { chunkId: id, start, end: start + line.length } };
+      }
+      break;
+    }
   }
-  const bullets = reviewed.filter(({ item }) => item.id !== "summary");
-  const used = new Set(bullets.flatMap(({ item }) => item.keywordsAdded.map(comparisonText)));
-  let keywordBullets = bullets.filter(({ item }) => item.keywordsAdded.length).length;
-  for (const { item, entryContext } of bullets) {
-    if (keywordBullets >= 6) break;
-    if (item.keywordsAdded.length) continue;
-    const term = uniqueTerms(item).find((keyword) => !used.has(comparisonText(keyword)) &&
-      relatedSkillTopics.some(({ skill, passage }) => skill.test(keyword) && passage.test(item.original)) &&
-      (supportedTerm(entryContext, keyword) || prioritized.has(comparisonText(keyword))));
-    if (!term) continue;
-    addSkills(item, [term], false);
-    used.add(comparisonText(term));
-    keywordBullets++;
-  }
+  return undefined;
 }
 
 function completeBullet(chunks: Map<string, ResumeChunk>, edit: Rewrite, range: SourceRange) {
@@ -288,13 +358,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   const contactText = input.chunks
     .filter(({ section }) => section === "Resume" || section === "Summary")
     .map(({ content }) => content).join("\n");
-  const contactInfo = {
-    name: sourceValue(contactText, proposal.contactInfo.name),
-    email: sourceValue(contactText, proposal.contactInfo.email),
-    phone: sourceValue(contactText, proposal.contactInfo.phone),
-    location: sourceValue(contactText, proposal.contactInfo.location),
-    links: proposal.contactInfo.links.filter((link) => sourceValue(contactText, link)),
-  };
+  const contactInfo = groundedContact(contactText, proposal.contactInfo);
   const protectedText = [...new Set([
     contactInfo.name, contactInfo.email, contactInfo.phone, contactInfo.location, ...contactInfo.links,
     ...proposal.experience.flatMap(({ heading, role, company, duration }) => locate(chunks, heading, true)
@@ -305,19 +369,21 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
 
   const used: SourceRange[] = [];
   const items: TailoredText[] = [];
-  const reviewed: ReviewedPassage[] = [];
   const pending: PendingRewrite[] = [];
   const jdTerms = jobTerms(input);
   const jdSkills = [...input.jdSummary.requiredSkills, ...input.jdSummary.preferredSkills];
   let modelChanges = 0;
   let rejectedChanges = 0;
 
-  function review(id: string, edit: Rewrite, source: SourceRange, entryContext = ""): TailoredBullet | undefined {
+  function review(id: string, edit: Rewrite, source: SourceRange, entryContext = "", preserve = false): TailoredBullet | undefined {
+    if (id !== "summary") edit = { ...edit, rewritten: stripSkillsFooter(edit.rewritten) || edit.original };
     if (used.some((range) => range.chunkId === source.chunkId && range.start < source.end && source.start < range.end)) {
       return undefined;
     }
     used.push(source);
-    const { rewritten, reason, keywordsAdded, modelVerified } = tailorWording(edit.original, edit.rewritten, jdTerms, protectedText);
+    const { rewritten, reason, keywordsAdded, modelVerified } = preserve
+      ? { rewritten: edit.original, reason: "Preserved the original source bullet.", keywordsAdded: [], modelVerified: true }
+      : tailorWording(edit.original, edit.rewritten, jdTerms, protectedText);
     const candidate = edit.rewritten.trim();
     if (edit.rewritten.trim() !== edit.original) {
       if (modelVerified) modelChanges++;
@@ -333,14 +399,31 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
       pending.push({ item, candidate, entryContext });
     }
     items.push(item);
-    reviewed.push({ item, entryContext });
     return item;
   }
 
   const summaryRange = locate(chunks, proposal.summary);
   const summarySection = chunks.get(proposal.summary.chunkId)?.section;
-  const summary: TailoredText = (summaryRange && (summarySection === "Summary" || summarySection === "Resume")
-    ? review("summary", proposal.summary, summaryRange) : undefined) ?? {
+  const originalSummary = stripSummaryHeader(proposal.summary.original, contactInfo);
+  const rewrittenSummary = stripSummaryHeader(proposal.summary.rewritten, contactInfo).text;
+  let summarySource = summaryRange && originalSummary.text && (summarySection === "Summary" || summarySection === "Resume")
+    ? { ...summaryRange, start: summaryRange.start + originalSummary.offset,
+      end: summaryRange.start + originalSummary.offset + originalSummary.text.length }
+    : null;
+  let originalText = originalSummary.text;
+  let rewrittenText = rewrittenSummary || originalText;
+  const introduction = unheadedSummary(input.chunks);
+  if (introduction && (!summarySource || summarySource.chunkId === introduction.source.chunkId)) {
+    if (summarySource && summarySource.start >= introduction.source.start && summarySource.end <= introduction.source.end) {
+      rewrittenText = introduction.line.slice(0, summarySource.start - introduction.source.start) + rewrittenText +
+        introduction.line.slice(summarySource.end - introduction.source.start);
+    } else rewrittenText = introduction.line;
+    originalText = introduction.line;
+    summarySource = introduction.source;
+  }
+  const summary: TailoredText = (summarySource ? review("summary", {
+    chunkId: summarySource.chunkId, original: originalText, rewritten: rewrittenText,
+  }, summarySource) : undefined) ?? {
     id: "summary", original: "", rewritten: "", source: null, reason: "No summary passage was verified.", keywordsAdded: [],
   };
 
@@ -354,12 +437,14 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   const allHeadings = [...proposal.experience, ...proposal.projects]
     .map(({ heading }) => locate(chunks, heading, true))
     .filter((range): range is SourceRange => range !== null);
-  for (const { id, section, content } of input.chunks) {
+  for (const [chunkIndex, { id, section, content }] of input.chunks.entries()) {
     let start = 0;
     const lines = content.split("\n");
+    const adjacent = input.chunks[chunkIndex + 1];
     for (const [index, line] of lines.entries()) {
       const end = start + line.length;
-      if (resumeEntryHeading(line, lines[index + 1], section) &&
+      const nextLine = lines[index + 1] ?? (adjacent?.section === section ? adjacent.content.split("\n", 1)[0] : "");
+      if (resumeEntryHeading(line, nextLine, section) &&
           !allHeadings.some((heading) => heading.chunkId === id && start < heading.end && heading.start < end)) {
         allHeadings.push({ chunkId: id, start, end });
       }
@@ -368,15 +453,17 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   }
   allHeadings.sort(position);
 
-  function entryBullets(proposed: Entry, heading: SourceRange, id: string, allowed: string[]) {
+  function entryBullets(proposed: Entry, heading: SourceRange, id: string, allowed: string[], preserveProject = false) {
     const nextHeading = allHeadings.find((range) => position(range, heading) > 0);
-    const entryContext = input.chunks
+    const entryChunks = input.chunks
       .filter(({ id, section }) => allowed.includes(section) && (order.get(id) ?? 0) >= (order.get(heading.chunkId) ?? 0) &&
-        (!nextHeading || (order.get(id) ?? 0) <= (order.get(nextHeading.chunkId) ?? 0)))
+        (!nextHeading || (order.get(id) ?? 0) <= (order.get(nextHeading.chunkId) ?? 0)));
+    const entryContext = entryChunks
       .map(({ id, content }) => content.slice(id === heading.chunkId ? heading.start : 0,
         id === nextHeading?.chunkId ? nextHeading.start : undefined))
       .join("\n");
-    const bySource = new Map<string, NonNullable<ReturnType<typeof completeBullet>> & { quoteLength: number; verifiedChange: boolean }>();
+    const bySource = new Map<string, NonNullable<ReturnType<typeof completeBullet>> &
+      { quoteLength: number; verifiedChange: boolean; preserve?: boolean }>();
     for (const bullet of proposed.bullets) {
       const range = locate(chunks, bullet);
       const afterHeading = range && (range.chunkId !== heading.chunkId
@@ -393,8 +480,30 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
         bySource.set(key, { ...full, quoteLength: bullet.original.length, verifiedChange });
       }
     }
-    return [...bySource.values()].sort((a, b) => position(a.range, b.range)).flatMap(({ edit, range }, index) => {
-      const item = review(id + "-bullet-" + (index + 1), edit, range, entryContext);
+    if (preserveProject) {
+      for (const { id: chunkId, content } of entryChunks) {
+        let offset = 0;
+        for (const line of content.split("\n")) {
+          const start = offset;
+          const end = offset + line.length;
+          offset = end + 1;
+          if ((chunkId === heading.chunkId && start < heading.end) ||
+              (chunkId === nextHeading?.chunkId && end > nextHeading.start)) continue;
+          if (!resumeBulletMarker.test(line) && !resumeActionStart.test(line)) continue;
+          const original = line.replace(resumeBulletMarker, "").trim();
+          if (!original || durationBadge.test(original)) continue;
+          const range = { chunkId, start: start + line.indexOf(original), end: start + line.trimEnd().length };
+          const overlaps = [...bySource.values()].some(({ range: other }) =>
+            other.chunkId === chunkId && other.start < range.end && range.start < other.end);
+          if (!overlaps) bySource.set(chunkId + ":" + range.start + ":" + range.end, {
+            edit: { chunkId, original, rewritten: original }, range,
+            quoteLength: original.length, verifiedChange: false, preserve: true,
+          });
+        }
+      }
+    }
+    return [...bySource.values()].sort((a, b) => position(a.range, b.range)).flatMap(({ edit, range, preserve }, index) => {
+      const item = review(id + "-bullet-" + (index + 1), edit, range, entryContext, preserve);
       return item ? [item] : [];
     });
   }
@@ -410,16 +519,29 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     return [{ id, role, company, duration, bullets: entryBullets(job, heading, id, workSections) }];
   });
 
-  const projects = proposal.projects.flatMap((project, index) => {
+  const projectEntries = proposal.projects.flatMap((project) => {
     const heading = locate(chunks, project.heading, true);
     if (!heading || !inSections(heading, projectSections)) return [];
     const name = sourceValue(project.heading.original, cleanProjectTitle(project.name));
     if (!name) return [];
+    return [{ heading, name, project }];
+  });
+  for (const heading of allHeadings) {
+    const chunk = chunks.get(heading.chunkId);
+    if (chunk?.section !== "Projects" || projectEntries.some(({ heading: other }) =>
+      other.chunkId === heading.chunkId && other.start < heading.end && heading.start < other.end)) continue;
+    const original = chunk.content.slice(heading.start, heading.end);
+    projectEntries.push({
+      heading, name: cleanProjectTitle(original),
+      project: { name: original, heading: { chunkId: heading.chunkId, original }, techStack: [], bullets: [] },
+    });
+  }
+  const projects = projectEntries.sort((a, b) => position(a.heading, b.heading)).map(({ heading, name, project }, index) => {
     const id = "project-" + (index + 1);
-    const bullets = entryBullets(project, heading, id, projectSections);
+    const bullets = entryBullets(project, heading, id, projectSections, true);
     const projectText = [project.heading.original, ...bullets.map(({ original }) => original)].join("\n");
     const techStack = project.techStack.filter((tool) => sourceValue(projectText, tool));
-    return [{ id, name, techStack, bullets }];
+    return { id, name, techStack, bullets };
   });
 
   const originalCategories = proposal.skillCategories.flatMap(({ evidence, category, items: listed }) => {
@@ -453,7 +575,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   const suggestedAdditions = skillEvidence.map(({ keyword }) => keyword);
   return {
     contactInfo, summary, experience, projects, skills: { originalCategories, suggestedAdditions, evidence: skillEvidence },
-    items, reviewed, pending, jdTerms, protectedText, modelChanges, rejectedChanges,
+    items, pending, jdTerms, protectedText, modelChanges, rejectedChanges,
   };
 }
 
@@ -506,7 +628,7 @@ export function createTailorService(apiKey: string | undefined) {
       }
       assertProposal(proposal);
       stage = "grounding";
-      const { items, reviewed, pending, jdTerms, protectedText, modelChanges, rejectedChanges, ...resume } = groundProposal(proposal, input, evidence);
+      const { items, pending, jdTerms, protectedText, modelChanges, rejectedChanges, ...resume } = groundProposal(proposal, input, evidence);
       stage = "contextual grounding audit";
       const decisions = await auditRewrites(client, pending, input.chunks, signal);
       let contextualChanges = 0;
@@ -517,7 +639,7 @@ export function createTailorService(apiKey: string | undefined) {
         Object.assign(item, { rewritten, reason, keywordsAdded, confidence: "high" });
         contextualChanges++;
       }
-      completeKeywordCoverage(input, reviewed, evidence);
+      completeSummaryCoverage(input, resume.summary, evidence);
       console.info("[tailor] Gemini response grounded", {
         scanId: input.scanId, passages: items.length, modelChanges, contextualChanges,
         rejectedChanges: rejectedChanges - contextualChanges,

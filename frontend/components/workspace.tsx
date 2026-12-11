@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { checkGuest, checkHealth, submitAnalysis, type GuestSession } from "../lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { AccountSession, SavedScan, TailorCompletion } from "../../shared/account.js";
+import { currentUser, sessionKey } from "../lib/account";
+import { ApiError, checkGuest, checkHealth, submitAnalysis, type GuestSession } from "../lib/api";
 import type { AnalysisResult, AnalysisStage } from "../lib/analysis";
+import { AuthPanel, CreditsPanel, HistoryPanel } from "./account-panels";
 import { TailorWorkspace } from "./tailor-workspace";
 import { ResumeUpload } from "./resume-upload";
 
@@ -34,9 +37,39 @@ export function Workspace() {
   const [stage, setStage] = useState<Stage | null>(null);
   const [error, setError] = useState("");
   const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [account, setAccount] = useState<AccountSession | null>(null);
+  const [restoring, setRestoring] = useState(true);
+  const [dialog, setDialog] = useState<"login" | "register" | "history" | "credits" | null>(null);
+  const [saved, setSaved] = useState<SavedScan | undefined>();
+  const [savedId, setSavedId] = useState<string | undefined>();
+  const [view, setView] = useState(0);
+  const guestPrompted = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
 
   useEffect(() => () => activeRequest.current?.abort(), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function restore() {
+      try {
+        const token = window.sessionStorage.getItem(sessionKey);
+        if (token) {
+          const user = await currentUser(token, controller.signal);
+          if (!controller.signal.aborted) setAccount({ token, user });
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted && failure instanceof ApiError && failure.status === 401) {
+          window.sessionStorage.removeItem(sessionKey);
+        }
+      } finally {
+        if (!controller.signal.aborted) setRestoring(false);
+      }
+    }
+    void restore();
+    return () => controller.abort();
+  }, []);
+
+  const token = account?.token;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -61,23 +94,31 @@ export function Workspace() {
   }, [retry]);
 
   useEffect(() => {
-    if (connection !== "online") return;
+    if (connection !== "online" || token || restoring) return;
     const controller = new AbortController();
     void checkGuest(controller.signal)
       .then((session) => {
-        if (!controller.signal.aborted) setGuest(session);
+        if (!controller.signal.aborted) {
+          setGuest(session);
+          if (session.scansRemaining === 0 && !guestPrompted.current) {
+            guestPrompted.current = true;
+            setDialog((current) => current ?? "register");
+          }
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setGuest("unavailable");
       });
     return () => controller.abort();
-  }, [connection, retry, guestRefresh]);
+  }, [connection, retry, guestRefresh, token, restoring]);
 
   const session = connection === "online" && typeof guest === "object" ? guest : null;
   const guestUnavailable = connection === "offline" || guest === "unavailable";
   const jdText = description.trim();
   const validDescription = jdText.length >= minDescription && jdText.length <= maxDescription;
-  const ready = Boolean(file && validDescription && session?.scansRemaining === 1 && !stage);
+  const hasCredit = Boolean(account && (account.user.credits > 0 || account.user.bypassLimit));
+  const ready = Boolean(file && validDescription && connection === "online" && !restoring &&
+    (account ? hasCredit : session?.scansRemaining === 1) && !stage);
   const statusLabel = {
     checking: "Checking API connection",
     online: "API connected",
@@ -88,32 +129,102 @@ export function Workspace() {
     : guestUnavailable ? "Guest Mode: Availability unknown" : "Guest Mode: Checking availability";
 
   let actionHint = "Add a PDF and a job description of at least 50 characters.";
-  if (guestUnavailable) actionHint = "Guest availability could not be checked.";
-  else if (session?.scansRemaining === 0) actionHint = "This guest session has no free scans available.";
+  if (account && !hasCredit) actionHint = "You need one credit to complete a scan.";
+  else if (!account && guestUnavailable) actionHint = "Guest availability could not be checked.";
+  else if (!account && session?.scansRemaining === 0) actionHint = "Create an account to get 3 free credits.";
   else if (ready) actionHint = "Your resume text and job description are sent to Gemini for analysis.";
 
+  function resetResult() {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    setResult(null);
+    setSaved(undefined);
+    setSavedId(undefined);
+    setStage(null);
+    setError("");
+  }
+
+  function signIn(next: AccountSession) {
+    try { window.sessionStorage.setItem(sessionKey, next.token); } catch { /* Keep this session in memory. */ }
+    resetResult();
+    setAccount(next);
+    setDialog(null);
+  }
+
+  const signOut = useCallback(() => {
+    try { window.sessionStorage.removeItem(sessionKey); } catch { /* Clear the in-memory session below. */ }
+    resetResult();
+    setAccount(null);
+    setFile(null);
+    setDescription("");
+    setGuest("checking");
+    setDialog(null);
+  }, []);
+
+  function handleAccountError(failure: unknown) {
+    if (!(failure instanceof ApiError)) return;
+    if (failure.code === "GUEST_LIMIT_REACHED") {
+      guestPrompted.current = true;
+      setDialog("register");
+      setGuestRefresh((count) => count + 1);
+    } else if (failure.status === 401 && account) {
+      signOut();
+      setDialog("login");
+    } else if (failure.code === "INSUFFICIENT_CREDITS" && account) {
+      setAccount((current) => current && { ...current, user: { ...current.user, credits: 0 } });
+    }
+  }
+
+  function completeTailoring(completed: TailorCompletion) {
+    if (account) {
+      setSavedId(completed.savedScanId);
+      const credits = completed.credits;
+      if (credits !== undefined) {
+        setAccount((current) => current && { ...current, user: { ...current.user, credits } });
+      }
+    } else {
+      setGuestRefresh((count) => count + 1);
+    }
+  }
+
+  function openScan(scan: SavedScan) {
+    resetResult();
+    setFile(null);
+    setDescription(scan.jdText);
+    setResult(scan.analysis);
+    setSaved(scan);
+    setSavedId(scan.id);
+    setView((current) => current + 1);
+    setDialog(null);
+  }
+
   async function analyze() {
-    if (!file || !session || !ready || activeRequest.current) return;
+    const owner = account ? { token: account.token } : session ? { guestId: session.guestId } : null;
+    if (!file || !owner || !ready || activeRequest.current) return;
     const controller = new AbortController();
     activeRequest.current = controller;
     setError("");
     setStage("uploading");
 
     try {
-      const analysis = await submitAnalysis(file, jdText, session.guestId, controller.signal, (progress) => {
+      const analysis = await submitAnalysis(file, jdText, owner, controller.signal, (progress) => {
         if (!controller.signal.aborted) setStage(progress);
       });
-      if (!controller.signal.aborted) setResult(analysis);
+      if (!controller.signal.aborted) {
+        setSaved(undefined);
+        setSavedId(undefined);
+        setResult(analysis);
+      }
     } catch (failure) {
       if (!controller.signal.aborted) {
         setError(failure instanceof Error ? failure.message : "The analysis failed. Try again.");
+        handleAccountError(failure);
       }
     } finally {
-      activeRequest.current = null;
+      if (activeRequest.current === controller) activeRequest.current = null;
       if (!controller.signal.aborted) {
         setStage(null);
-        setGuest("checking");
-        setGuestRefresh((count) => count + 1);
+        if (!account) setGuestRefresh((count) => count + 1);
       }
     }
   }
@@ -127,13 +238,27 @@ export function Workspace() {
             <span>Resume Gap</span>
           </a>
           <div className="nav-actions">
-            <span className="guest-badge" data-available={session?.scansRemaining === 1} role="status">
-              <span className="status-dot" aria-hidden="true" />
-              {guestLabel}
-            </span>
-            <button type="button" className="sign-in" disabled title="Account access is coming soon">
-              Sign In / Credits
-            </button>
+            {account ? (
+              <>
+                <span className="guest-badge" data-available={hasCredit} role="status">
+                  <span className="status-dot" aria-hidden="true" />
+                  {account.user.credits} {account.user.credits === 1 ? "credit" : "credits"}
+                </span>
+                <button type="button" className="sign-in" onClick={() => setDialog("credits")}>+ Buy Credits</button>
+                <button type="button" className="sign-in" onClick={() => setDialog("history")}>My Scans</button>
+                <button type="button" className="text-action" onClick={signOut}>Logout</button>
+              </>
+            ) : (
+              <>
+                <span className="guest-badge" data-available={session?.scansRemaining === 1} role="status">
+                  <span className="status-dot" aria-hidden="true" />
+                  {restoring ? "Checking account" : guestLabel}
+                </span>
+                <button type="button" className="sign-in" disabled={restoring} onClick={() => setDialog("login")}>
+                  Sign In / Free 3 Credits
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -199,7 +324,8 @@ export function Workspace() {
               <h2 id="results-title">{result ? "Resume analysis" : "Analysis preview"}</h2>
               <p>{result ? result.roleTitle + " · Estimated alignment with this job description" : "Compare your resume against the job requirements."}</p>
             </div>
-            {result && <div hidden={!!stage}><TailorWorkspace key={result.scanId} analysis={result} /></div>}
+            {result && <div hidden={!!stage}><TailorWorkspace key={result.scanId + "-" + view} analysis={result} token={token} saved={saved}
+              onComplete={completeTailoring} onAccountError={handleAccountError} /></div>}
             {stage ? (
               <div>
                 <p className="mb-3 text-sm font-semibold" role="status">
@@ -243,7 +369,7 @@ export function Workspace() {
           <p className="api-status" data-connection={connection} role="status">
             <span className="status-dot" aria-hidden="true" />{statusLabel}
           </p>
-          {guestUnavailable && (
+          {(connection === "offline" || (!account && guestUnavailable)) && (
             <button type="button" className="text-action" onClick={() => {
               setConnection("checking");
               setGuest("checking");
@@ -252,6 +378,15 @@ export function Workspace() {
           )}
         </div>
       </footer>
+      {(dialog === "login" || dialog === "register") && (
+        <AuthPanel key={dialog} initialMode={dialog} onClose={() => setDialog(null)} onSignIn={signIn}
+          guestLimit={dialog === "register"} />
+      )}
+      {dialog === "credits" && account && <CreditsPanel onClose={() => setDialog(null)} />}
+      {dialog === "history" && account && (
+        <HistoryPanel token={account.token} onClose={() => setDialog(null)} onOpen={openScan}
+          onDeleted={(id) => { if (savedId === id) resetResult(); }} onExpired={signOut} />
+      )}
     </div>
   );
 }

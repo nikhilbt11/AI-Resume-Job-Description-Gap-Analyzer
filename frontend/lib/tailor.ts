@@ -1,4 +1,5 @@
 import type { ResumeChunk, SourceRange, TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
+import type { FinalResumePayload } from "../../shared/resume-export.js";
 import { isRecord } from "./analysis";
 
 export type Decision = { mode: "accept" | "original" | "edit"; text?: string };
@@ -119,3 +120,29 @@ export function buildReview(
 }
 
 export type ResumeReview = ReturnType<typeof buildReview>;
+
+export function finalResumePayload(draft: ResumeReview["finalResumeState"]): FinalResumePayload {
+  const sectionLines = (section: string) => draft.sections.filter((chunk) => chunk.section === section)
+    .flatMap(({ content }) => content.split("\n"))
+    .map((line) => line.trim().replace(/^(?:[•●▪◦‣]\s*|[-*]\s+)/u, ""))
+    .filter(Boolean);
+  const categories = draft.skills.categories.length ? draft.skills.categories
+    : draft.sections.filter(({ section, id }) => section === "Skills" && id !== "review-skills")
+      .map(({ content }) => ({ category: "", items: content.split(/[\n,;]/).map((item) => item.trim()).filter(Boolean) }));
+  const existingSkills = new Set(categories.flatMap(({ items }) => items.map((item) => item.trim().toLowerCase())));
+  const additions = draft.skills.additions.filter((item) => !existingSkills.has(item.trim().toLowerCase()));
+  return {
+    contactInfo: draft.contactInfo,
+    summary: draft.summary,
+    experience: draft.experience.map(({ role, company, duration, bullets }) =>
+      ({ role, company, duration, bullets: bullets.map(({ text }) => text) })),
+    projects: draft.projects.map(({ name, techStack, bullets }) =>
+      ({ name, techStack, bullets: bullets.map(({ text }) => text) })),
+    skills: additions.length ? [...categories, { category: "Additional skills", items: additions }] : categories,
+    education: sectionLines("Education"),
+    certifications: sectionLines("Certifications"),
+    activities: sectionLines("Extra-Curricular Activities"),
+    achievements: sectionLines("Achievements"),
+    additionalInformation: sectionLines("Additional Information"),
+  };
+}

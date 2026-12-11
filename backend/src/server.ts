@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { createApp } from "./app.js";
+import { connectDatabase } from "./database.js";
 
 if (existsSync(".env")) process.loadEnvFile();
 
@@ -9,9 +10,27 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 const frontendUrl = new URL(process.env.FRONTEND_URL ?? "http://localhost:3000").origin;
+const mongoUri = process.env.MONGODB_URI?.trim();
+const jwtSecret = process.env.JWT_SECRET?.trim();
+if (jwtSecret && Buffer.byteLength(jwtSecret) < 32) {
+  throw new Error("JWT_SECRET must be at least 32 bytes.");
+}
+if (mongoUri) {
+  try {
+    await connectDatabase(mongoUri);
+    console.log("MongoDB connected.");
+  } catch {
+    console.error("MongoDB startup failed. Check MONGODB_URI and database availability.");
+    process.exit(1);
+  }
+}
+if (!mongoUri || !jwtSecret) {
+  console.log("Guest Mode is available. Configure MONGODB_URI and JWT_SECRET to enable accounts.");
+}
 
 const app = createApp(frontendUrl, {
   geminiApiKey: process.env.GEMINI_API_KEY,
+  jwtSecret,
   bypassGuestLimit: process.env.NODE_ENV !== "production" && process.env.DEV_BYPASS_LIMIT === "true",
 });
 

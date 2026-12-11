@@ -1,10 +1,13 @@
 import { json, Router } from "express";
 import type { Request } from "express";
 import { rateLimit } from "express-rate-limit";
-import type { TailoredResumeResult, TailorRequest } from "../../../shared/tailor.js";
+import type { TailorCompletion } from "../../../shared/account.js";
+import type { TailorRequest } from "../../../shared/tailor.js";
 import { HttpError, type ApiResponse } from "../api.js";
+import type { GuestQuota } from "../guest.js";
 import type { ScanRegistry } from "../scan-registry.js";
 import { createTailorService } from "../services/tailor.service.js";
+import { replayScan, requireCredit, saveScan } from "../services/scan-persistence.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -46,7 +49,7 @@ function validate(body: unknown): asserts body is TailorRequest {
   }
 }
 
-export function createTailorRouter(scans: ScanRegistry, geminiApiKey: string | undefined) {
+export function createTailorRouter(scans: ScanRegistry, quota: GuestQuota, geminiApiKey: string | undefined, bypass: boolean) {
   const router = Router();
   const tailor = createTailorService(geminiApiKey);
   const requests = rateLimit({
@@ -65,22 +68,45 @@ export function createTailorRouter(scans: ScanRegistry, geminiApiKey: string | u
     const { body } = request;
     validate(body);
 
-    const { baselineScore, release } = scans.reserve(body);
+    const userId = request.user?.id;
+    if (!userId && request.get("Authorization")) throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
+    response.set("Cache-Control", "no-store");
+    if (userId) {
+      const saved = await replayScan(userId, body);
+      if (saved) {
+        response.json({ success: true, message: "Saved resume loaded.", data: saved } satisfies ApiResponse<TailorCompletion>);
+        return;
+      }
+      await requireCredit(userId, bypass);
+    }
+    const { baselineScore, release, owner, account } = scans.reserve(body, userId, request.ip);
     const controller = new AbortController();
     const onClose = () => controller.abort();
     response.once("close", onClose);
+    let finishGuest: ((completed: boolean) => void) | undefined;
+    let completed = false;
     try {
-      const data = await tailor(body, baselineScore, controller.signal);
+      if ("guestId" in owner) finishGuest = quota.reserveTailor(owner.guestId, request.ip, body.scanId);
+      const tailored = await tailor(body, baselineScore, controller.signal);
+      controller.signal.throwIfAborted();
+      const { scanId, chunks, jdSummary, matchedKeywords, missingKeywords } = body;
+      const data = userId && account
+        ? await saveScan(userId, {
+          scanId, chunks, jdSummary, matchedKeywords, missingKeywords, roleTitle: account.roleTitle, baselineScore,
+        }, account.jdText, account.companyOrTag, tailored, bypass)
+        : tailored;
+      completed = true;
       if (!response.destroyed) {
         response.set("Cache-Control", "no-store").json({
           success: true, message: "Tailored resume ready for review.", data,
-        } satisfies ApiResponse<TailoredResumeResult>);
+        } satisfies ApiResponse<TailorCompletion>);
       }
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {
       response.off("close", onClose);
-      release();
+      finishGuest?.(completed);
+      release(completed);
     }
   });
   return router;

@@ -1,6 +1,8 @@
 import { isAnalysisResult, isRecord, type AnalysisStage } from "./analysis";
 import { cleanSuggestedSkills, isTailoredResumeResult } from "./tailor";
 import type { TailorRequest } from "../../shared/tailor.js";
+import type { TailorCompletion } from "../../shared/account.js";
+import type { FinalResumePayload, ResumeExportFormat } from "../../shared/resume-export.js";
 
 const apiUrl = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000").replace(/\/$/, "");
 const guestKey = "resume-gap.guest-id";
@@ -38,9 +40,17 @@ async function withTimeout<T>(
   }
 }
 
-function readData(result: unknown): unknown {
+export class ApiError extends Error {
+  constructor(message: string, public readonly code?: string, public readonly status?: number) {
+    super(message);
+  }
+}
+
+function readData(result: unknown, status?: number): unknown {
   if (isRecord(result)) {
-    if (result.success === false && typeof result.message === "string") throw new Error(result.message);
+    if (result.success === false && typeof result.message === "string") {
+      throw new ApiError(result.message, typeof result.code === "string" ? result.code : undefined, status);
+    }
     if (result.success === true && "data" in result) return result.data;
   }
   throw new Error("The API returned an unexpected response.");
@@ -48,13 +58,13 @@ function readData(result: unknown): unknown {
 
 async function jsonData(response: Response): Promise<unknown> {
   if (!response.headers.get("Content-Type")?.includes("application/json")) {
-    throw new Error("The API returned HTTP " + response.status + ".");
+    throw new ApiError("The API returned HTTP " + response.status + ".", undefined, response.status);
   }
-  return readData(await response.json());
+  return readData(await response.json(), response.status);
 }
 
-async function request(path: string, signal: AbortSignal, init?: RequestInit) {
-  return withTimeout(signal, 5000, async (requestSignal) => jsonData(await fetch(apiUrl + path, {
+export async function request(path: string, signal: AbortSignal, init?: RequestInit) {
+  return withTimeout(signal, 10_000, async (requestSignal) => jsonData(await fetch(apiUrl + path, {
     ...init, signal: requestSignal, cache: "no-store",
   })));
 }
@@ -113,7 +123,7 @@ async function readAnalysisStream(stream: ReadableStream<Uint8Array>, onStage: (
 export async function submitAnalysis(
   file: File,
   jdText: string,
-  guestId: string,
+  owner: { guestId: string } | { token: string },
   signal: AbortSignal,
   onStage: (stage: AnalysisStage) => void,
 ) {
@@ -121,12 +131,12 @@ export async function submitAnalysis(
   const pdf = file.type === "application/pdf" ? file : new Blob([file], { type: "application/pdf" });
   form.set("resume", pdf, file.name);
   form.set("jdText", jdText);
-  form.set("guestId", guestId);
+  if ("guestId" in owner) form.set("guestId", owner.guestId);
 
   return withTimeout(signal, 100_000, async (requestSignal) => {
     const response = await fetch(apiUrl + "/api/analyze", {
       method: "POST",
-      headers: { Accept: streamType },
+      headers: { Accept: streamType, ...("token" in owner ? { Authorization: "Bearer " + owner.token } : {}) },
       body: form,
       signal: requestSignal,
       cache: "no-store",
@@ -139,17 +149,50 @@ export async function submitAnalysis(
   });
 }
 
-export function submitTailoring(input: TailorRequest, signal: AbortSignal) {
+export function submitTailoring(input: TailorRequest, signal: AbortSignal, token?: string): Promise<TailorCompletion> {
   const { scanId, chunks, jdSummary, missingKeywords, matchedKeywords } = input;
   return withTimeout(signal, 100_000, async (requestSignal) => {
     const data = await jsonData(await fetch(apiUrl + "/api/tailor", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
       body: JSON.stringify({ scanId, chunks, jdSummary, missingKeywords, matchedKeywords }),
       signal: requestSignal,
       cache: "no-store",
     }));
     if (!isTailoredResumeResult(data)) throw new Error("The API returned an invalid tailoring result.");
-    return cleanSuggestedSkills(data);
+    const metadata = isRecord(data) ? data : {};
+    return {
+      ...cleanSuggestedSkills(data),
+      savedScanId: "savedScanId" in metadata && typeof metadata.savedScanId === "string" ? metadata.savedScanId : undefined,
+      credits: "credits" in metadata && typeof metadata.credits === "number" ? metadata.credits : undefined,
+    };
+  });
+}
+
+export function fetchResumeExport(resume: FinalResumePayload, format: ResumeExportFormat, signal: AbortSignal) {
+  const mime = format === "pdf" ? "application/pdf"
+    : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  return withTimeout(signal, 30_000, async (requestSignal) => {
+    const response = await fetch(apiUrl + "/api/export/" + format, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: mime },
+      body: JSON.stringify(resume),
+      cache: "no-store",
+      signal: requestSignal,
+    });
+    if (!response.ok) {
+      await jsonData(response);
+      throw new Error("The export returned HTTP " + response.status + ".");
+    }
+    if (response.headers.get("Content-Type")?.split(";")[0]?.trim() !== mime) {
+      throw new Error("The server did not return the requested document.");
+    }
+    const content = await response.arrayBuffer();
+    const signature = format === "pdf" ? [37, 80, 68, 70, 45] : [80, 75, 3, 4];
+    const bytes = new Uint8Array(content);
+    if (bytes.length <= signature.length || !signature.every((byte, index) => bytes[index] === byte)) {
+      throw new Error("The downloaded document is incomplete.");
+    }
+    return new Blob([content], { type: mime });
   });
 }

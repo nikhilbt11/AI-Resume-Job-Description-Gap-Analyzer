@@ -3,13 +3,14 @@ import { Router } from "express";
 import type { Request } from "express";
 import { rateLimit } from "express-rate-limit";
 import multer from "multer";
+import type { ScanAnalysis } from "../../../shared/account.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import { readGuestId, type GuestQuota } from "../guest.js";
-import type { ScanRegistry } from "../scan-registry.js";
-import { parseResume, type ResumeChunk } from "../services/parser.service.js";
-import { createRagAnalyzer, type GapAnalysis } from "../services/rag.service.js";
+import { guestOwner, type ScanRegistry } from "../scan-registry.js";
+import { parseResume } from "../services/parser.service.js";
+import { createRagAnalyzer } from "../services/rag.service.js";
+import { requireCredit } from "../services/scan-persistence.js";
 
-type Analysis = GapAnalysis & { scanId: string; chunks: ResumeChunk[] };
 type Progress = "extracting" | "embedding" | "scoring";
 const streamType = "application/x-ndjson";
 const maxPdfBytes = 5 * 1024 * 1024;
@@ -24,10 +25,10 @@ const receiveResume = multer({
       callback(null, true);
     }
   },
-  limits: { fileSize: maxPdfBytes + 1, files: 1, fields: 2, parts: 4, fieldSize: maxJdCharacters * 4 },
+  limits: { fileSize: maxPdfBytes + 1, files: 1, fields: 3, parts: 5, fieldSize: maxJdCharacters * 4 },
 }).single("resume");
 
-export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, geminiApiKey: string | undefined) {
+export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, geminiApiKey: string | undefined, bypass: boolean) {
   const router = Router();
   const analyze = createRagAnalyzer(geminiApiKey);
   const requests = rateLimit({
@@ -62,7 +63,10 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
     });
   }, async (request: Request<Record<string, never>, unknown, unknown>, response) => {
     const { body, file } = request;
-    const guestId = readGuestId(body);
+    if (!request.user && request.get("Authorization") && (!body || typeof body !== "object" || !("guestId" in body))) {
+      throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
+    }
+    const owner = request.user ? { userId: request.user.id } : guestOwner(readGuestId(body), request.ip);
     const jdText = body && typeof body === "object" && "jdText" in body && typeof body.jdText === "string"
       ? body.jdText.trim() : "";
     if (jdText.length < 50 || jdText.length > maxJdCharacters) {
@@ -71,12 +75,16 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
     if (!file?.size) throw new HttpError(400, "Upload a non-empty PDF in the resume field.");
     if (file.size > maxPdfBytes) throw new HttpError(413, "The resume PDF exceeds 5 MB.");
 
-    const finish = quota.reserve(guestId, request.ip);
+    const companyOrTag = body && typeof body === "object" && "companyOrTag" in body && typeof body.companyOrTag === "string"
+      ? body.companyOrTag.trim() : "";
+    if (companyOrTag.length > 120) throw new HttpError(400, "Company or tag must be 120 characters or fewer.");
+    if ("userId" in owner) await requireCredit(owner.userId, bypass);
+    const finish = "guestId" in owner ? quota.reserveAnalysis(owner.guestId, request.ip) : undefined;
     const stream = request.accepts(["application/json", streamType]) === streamType;
     const controller = new AbortController();
     const onClose = () => controller.abort();
     response.once("close", onClose);
-    let completed = false;
+    let completedScan: string | undefined;
 
     function progress(stage: Progress) {
       if (stream && !response.destroyed) response.write(JSON.stringify({ type: "progress", stage }) + "\n");
@@ -94,16 +102,16 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
       if (response.destroyed) return;
 
       const scanId = randomUUID();
-      const { jdSummary, missingKeywords, matchedKeywords, baselineScore } = result;
-      scans.record({ scanId, chunks, jdSummary, missingKeywords, matchedKeywords }, baselineScore);
-      const output: ApiResponse<Analysis> = {
+      const analysis = { scanId, chunks, ...result };
+      scans.record(analysis, owner, jdText, companyOrTag);
+      const output: ApiResponse<ScanAnalysis> = {
         success: true,
         message: "Resume analysis complete.",
-        data: { scanId, chunks, ...result },
+        data: analysis,
       };
       if (stream) response.end(JSON.stringify(output) + "\n");
       else response.json(output);
-      completed = true;
+      completedScan = scanId;
     } catch (error) {
       if (response.destroyed || controller.signal.aborted) return;
       if (!stream || !response.headersSent) throw error;
@@ -111,11 +119,12 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
       const output: ApiResponse = {
         success: false,
         message: error instanceof HttpError ? error.message : "An unexpected error occurred.",
+        code: error instanceof HttpError ? error.code : undefined,
       };
       response.end(JSON.stringify(output) + "\n");
     } finally {
       response.off("close", onClose);
-      finish(completed);
+      finish?.(completedScan);
     }
   });
 

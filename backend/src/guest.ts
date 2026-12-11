@@ -9,6 +9,7 @@ type Slot = {
   ipKey: string;
   expiresAt: number;
   state: "available" | "reserved" | "used";
+  pendingScan?: string;
 };
 
 const guestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -55,24 +56,42 @@ export function createGuestQuota(bypassLimit: boolean) {
     return slot;
   }
 
+  function eligibility(guestId: string, ip: string | undefined) {
+    const slot = slotFor(guestId, ip);
+    if (!slot || slot.state === "used") {
+      throw new HttpError(403, "Sign up free to get 3 more resume tailoring credits!", "GUEST_LIMIT_REACHED");
+    }
+    if (slot.state === "reserved") throw new HttpError(409, "A scan is already in progress for this guest.");
+    return slot;
+  }
+
   return {
     session(guestId: string, ip: string | undefined): GuestSession {
       if (bypassLimit) return { guestId, scansRemaining: 1, bypassLimit: true };
-      const scansRemaining = slotFor(guestId, ip)?.state === "available" ? 1 : 0;
+      const slot = slotFor(guestId, ip);
+      const scansRemaining = slot && slot.state !== "used" ? 1 : 0;
       return { guestId, scansRemaining };
     },
-    reserve(guestId: string, ip: string | undefined): (completed: boolean) => void {
+    reserveAnalysis(guestId: string, ip: string | undefined): (scanId?: string) => void {
       if (bypassLimit) return () => {};
-      const slot = slotFor(guestId, ip);
-      if (slot?.state === "reserved") {
-        throw new HttpError(409, "A scan is already in progress for this guest.");
-      }
-      if (!slot || slot.state === "used") {
-        throw new HttpError(429, "This guest session has no free scans available.");
-      }
+      const slot = eligibility(guestId, ip);
+      slot.state = "reserved";
+      return (scanId) => {
+        if (scanId) {
+          slot.pendingScan = scanId;
+          if (slot.expiresAt <= Date.now()) slot.expiresAt = Date.now() + eligibilityWindow;
+        }
+        slot.state = "available";
+      };
+    },
+    reserveTailor(guestId: string, ip: string | undefined, scanId: string): (completed: boolean) => void {
+      if (bypassLimit) return () => {};
+      const slot = eligibility(guestId, ip);
+      if (slot.pendingScan !== scanId) throw new HttpError(409, "Use the latest analysis to tailor this resume.");
       slot.state = "reserved";
       return (completed) => {
         slot.state = completed ? "used" : "available";
+        if (completed) slot.pendingScan = undefined;
         // A scan spanning expiry still uses the slot for a full window.
         if (completed && slot.expiresAt <= Date.now()) slot.expiresAt = Date.now() + eligibilityWindow;
       };

@@ -1,0 +1,38 @@
+import type { TailoredResumeResult, TailorRequest } from "./tailor.js";
+
+export interface AccountUser {
+  id: string;
+  name: string;
+  email: string;
+  credits: number;
+  bypassLimit?: true;
+}
+
+export interface AccountSession {
+  token: string;
+  user: AccountUser;
+}
+
+export interface ScanAnalysis extends TailorRequest {
+  roleTitle: string;
+  baselineScore: number;
+}
+
+export type ReviewDecision = { mode: "accept" | "original" | "edit"; text?: string };
+export type SavedReview = { decisions: Record<string, ReviewDecision>; selectedSkills: string[] };
+export type ScanListItem = {
+  id: string;
+  roleTitle: string;
+  companyOrTag: string;
+  baselineScore: number;
+  projectedScore: number;
+  createdAt: string;
+};
+export type SavedScan = ScanListItem & {
+  jdText: string;
+  analysis: ScanAnalysis;
+  tailoredResult: TailoredResumeResult;
+  review: SavedReview | null;
+};
+
+export type TailorCompletion = TailoredResumeResult & { savedScanId?: string; credits?: number };
