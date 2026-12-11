@@ -1,8 +1,8 @@
 import { json, Router } from "express";
 import type { Request } from "express";
 import { rateLimit } from "express-rate-limit";
-import type { TailorCompletion } from "../../../shared/account.js";
-import type { TailorRequest } from "../../../shared/tailor.js";
+import type { TailorCompletion } from "../../contracts/account.js";
+import type { TailorRequest } from "../../contracts/tailor.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import type { GuestQuota } from "../guest.js";
 import type { ScanRegistry } from "../scan-registry.js";

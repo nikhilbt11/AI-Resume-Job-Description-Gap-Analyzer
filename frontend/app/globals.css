@@ -534,3 +534,53 @@ a.keyword-pill:hover { text-decoration: underline; }
 .scan-history li { border-bottom: 1px solid var(--border); padding-bottom: 0.85rem; }
 .scan-history h3 { font-weight: 650; overflow-wrap: anywhere; }
 .scan-history li p { margin: 0.25rem 0 0.5rem; font-size: 0.8rem; color: var(--muted); }
+
+.credit-pack-list { display: grid; gap: 0.65rem; }
+.credit-pack {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+.credit-pack[data-popular="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.credit-pack h3, .engineering-notes dt { font-weight: 650; }
+.credit-pack .primary { width: auto; min-width: 6rem; }
+.pack-badge { padding-inline: 0.3rem; color: var(--accent); font-size: 0.75rem; }
+.account-panel > p { font-size: 0.875rem; color: var(--muted); }
+
+.error-banner, .confirmation-toast {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.75rem;
+  border: 1px solid #efc0cc;
+  border-radius: 0.65rem;
+  background: #fff7f9;
+  color: var(--danger);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.error-banner { margin-block-start: 0.65rem; }
+.confirmation-toast {
+  position: fixed;
+  z-index: 10;
+  inset: auto 1rem 1rem auto;
+  max-width: calc(100% - 2rem);
+  border-color: #a3d2b7;
+  background: #f0f9f4;
+  color: #185c35;
+  box-shadow: 0 6px 18px #17202c18;
+}
+.engineering-notes { margin-top: 1rem; padding: 1rem; border: 1px solid var(--border); border-radius: 0.8rem; background: var(--surface); }
+.engineering-notes summary { cursor: pointer; font-size: 0.9rem; font-weight: 650; }
+.engineering-notes dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 0.85rem; margin-top: 0.75rem; font-size: 0.85rem; }
+.engineering-notes dd { margin-top: 0.25rem; color: var(--muted); }
+@media (max-width: 480px) {
+  .account-panel { padding: 1rem; }
+}

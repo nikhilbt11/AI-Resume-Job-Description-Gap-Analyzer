@@ -1,6 +1,6 @@
 import { json, Router } from "express";
 import type { Request } from "express";
-import type { FinalResumePayload } from "../../../shared/resume-export.js";
+import type { FinalResumePayload } from "../../contracts/resume-export.js";
 import { HttpError } from "../api.js";
 import { generateDocxBuffer, generatePdfBuffer } from "../services/export.service.js";
 

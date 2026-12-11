@@ -8,6 +8,7 @@ export interface UserData {
   freeScansUsed: number;
   createdAt: Date;
   chargedScanIds: string[];
+  creditedOrderIds: string[];
 }
 
 const userSchema = new Schema<UserData>({
@@ -18,6 +19,7 @@ const userSchema = new Schema<UserData>({
   freeScansUsed: { type: Number, default: 0, min: 0 },
   createdAt: { type: Date, default: Date.now },
   chargedScanIds: { type: [String], default: [], select: false },
+  creditedOrderIds: { type: [String], default: [], select: false },
 }, { strict: "throw" });
 
 export const User = model<UserData>("User", userSchema);

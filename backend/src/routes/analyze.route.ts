@@ -3,7 +3,7 @@ import { Router } from "express";
 import type { Request } from "express";
 import { rateLimit } from "express-rate-limit";
 import multer from "multer";
-import type { ScanAnalysis } from "../../../shared/account.js";
+import type { ScanAnalysis } from "../../contracts/account.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import { readGuestId, type GuestQuota } from "../guest.js";
 import { guestOwner, type ScanRegistry } from "../scan-registry.js";

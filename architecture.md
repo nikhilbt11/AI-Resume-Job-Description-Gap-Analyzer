@@ -27,13 +27,14 @@ Current flow
     Approved resume payload -> PDFKit or docx -> file bytes
     Accounts, scan history and debit receipts <-> MongoDB via Mongoose
 
-Planned payments flow
+Payments flow
 
   Next.js workspace
              |
              v
   Express API
-    Credit pack checkout <-> Razorpay -> verified webhook -> MongoDB
+    Razorpay Checkout -> authenticated verification -> shared credit fulfillment
+    Razorpay capture event -> signed raw webhook -> shared credit fulfillment
 ```
 
 ## Folder structure
@@ -50,6 +51,7 @@ frontend/
   next.config.ts
 
 backend/
+  contracts/               Type declarations shipped with the API source
   src/
     server.ts              Environment and server startup
     app.ts                 Express setup and health route
@@ -60,6 +62,8 @@ backend/
     models/                User, Scan, and Transaction schemas
     routes/auth.route.ts      Account registration, sign-in, and profile
     routes/scans.route.ts     Private history and review drafts
+    config/pricing.ts         Server-owned INR credit packs
+    routes/payment.route.ts   Orders, confirmation, raw webhook, and billing history
     routes/analyze.route.ts   Multipart ingestion and analysis progress
     routes/tailor.route.ts    Tailoring requests for completed scans
     routes/export.route.ts    Finalized resume validation and binary download
@@ -69,19 +73,17 @@ backend/
     services/tailor.service.ts    Grounded structured extraction and rewriting
     services/export.service.ts    Single-column PDF and DOCX layout
     services/scan-persistence.ts Durable scan results and atomic wallet debits
+    services/payment.service.ts  Capture validation and atomic wallet grants
   .env.example
   package.json
   tsconfig.json
 
-shared/
-  tailor.d.ts              Analysis payload and tailoring response types
-  resume-export.d.ts       Final resume payload and supported formats
-  account.d.ts             Account, scan history, and saved review types
+shared/                    Stable frontend entry points for the backend contracts
 ```
 
 ## Local development
 
-Use Node.js 22.3 or newer. Open a terminal in each app folder and run `npm ci` and `npm run dev`. The frontend runs at `http://localhost:3000` and the API at `http://localhost:5000`. Copy `backend/.env.example` to `backend/.env` and set `GEMINI_API_KEY` there. The server reads the key and never sends it to the browser. The example enables `DEV_BYPASS_LIMIT=true` for repeat scans in local development. The server ignores that flag when `NODE_ENV=production`. To override the frontend API URL, copy `frontend/.env.local.example` to `frontend/.env.local` and edit it. Restart both servers after changing environment values. Run `npm run typecheck` and `npm run build` in each app to check TypeScript and compile for production.
+Use Node.js 22.3 or newer. Run `npm ci` and `npm run dev` from each app folder. The frontend runs at `http://localhost:3000` and the API at `http://localhost:5000`. Copy `backend/.env.example` to `backend/.env` and fill in the server credentials. Set `DEV_BYPASS_LIMIT=true` in local development only if you want to repeat scans without debits. To override the frontend API URL, use `frontend/.env.local`. Restart each app after changing its environment. Run `npm run typecheck`, `npm run build`, and `npm start` in each app to check and run production builds. See [DEPLOYMENT.md](DEPLOYMENT.md) for hosting and webhook configuration.
 
 ## API contracts
 
@@ -104,8 +106,11 @@ JSON responses use the envelope `{ success: boolean, message: string, data?: unk
 | Implemented | `DELETE /api/scans/:id` | Account bearer token | Scan deleted |
 | Implemented | `POST /api/export/pdf` | JSON finalized resume payload | `Tailored_Resume.pdf` with `application/pdf` |
 | Implemented | `POST /api/export/docx` | JSON finalized resume payload | `Tailored_Resume.docx` with the Word MIME type |
-| Planned | `POST /api/payments/orders` | Account session and credit pack ID | Razorpay checkout order |
-| Planned | `POST /api/payments/webhook` | Signed Razorpay event | Event acknowledgement |
+| Implemented | `GET /api/payments/packs` | None | Available INR packs with prices in paise |
+| Implemented | `POST /api/payments/create-order` | Account bearer token and pack ID | Stored order ID, server price, currency, pack, and public key ID |
+| Implemented | `POST /api/payments/verify` | Account bearer token and signed Razorpay order and payment IDs | Live credit balance after capture confirmation |
+| Implemented | `POST /api/payments/webhook` | Raw JSON bytes and Razorpay HMAC signature | Acknowledgement of the event |
+| Implemented | `GET /api/payments/history` | Account bearer token | Owner’s credit purchases, newest first |
 
 The guest session route allows up to 60 requests per IP key per 15 minutes and analysis allows 30. The first valid guest ID at an IP key gets a 24-hour eligibility slot. A successful tailoring response consumes the slot. A concurrent guest submission returns `409`. An exhausted allowance returns `403 GUEST_LIMIT_REACHED`. An account with no credits receives `402 INSUFFICIENT_CREDITS`. IPv6 keys use the default /56 subnet. Guest state resets when the process restarts. Express uses the direct socket IP. A multi-instance deployment behind a reverse proxy requires a shared limiter and proxy trust settings that match the deployment.
 
@@ -130,4 +135,6 @@ The Part 4 preview and download requests use the same finalized payload derived 
 | Transactions | Owner, unique Razorpay order ID, unique payment ID when present, amount in INR, credits, status, and creation time |
 
 A completed tailoring result is staged before the wallet debit. The conditional wallet update decrements the balance and records a receipt in the same MongoDB write. Retrying a scan or opening history can recover a result whose receipt was written before the scan was marked complete. Deleting a scan removes its saved content. Accounts use 24-hour bearer tokens and browser logout clears the local session.
+
+Razorpay fulfillment binds its captured payment ID to the original local order. A unique index prevents one payment from being reused for another order. Both confirmation paths update the wallet and record the order’s grant receipt in one conditional write on the User document. They then mark the Transaction paid. If a process stops between those writes, the next confirmation finishes the history update using the existing receipt.
 

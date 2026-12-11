@@ -1,7 +1,7 @@
 import { ApiError, Type, type GoogleGenAI, type Schema } from "@google/genai";
 import type {
   ResumeChunk, SourceRange, TailoredBullet, TailoredResumeResult, TailoredText, TailorRequest,
-} from "../../../shared/tailor.js";
+} from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
 import {
   cleanProjectTitle, contactEmail, durationBadge, githubLabel, headerExperience, isContactRow, linkedinLabel,

@@ -23,4 +23,5 @@ const transactionSchema = new Schema<TransactionData>({
 transactionSchema.index({ razorpayPaymentId: 1 }, {
   unique: true, partialFilterExpression: { razorpayPaymentId: { $type: "string" } },
 });
+transactionSchema.index({ userId: 1, createdAt: -1 });
 export const Transaction = model<TransactionData>("Transaction", transactionSchema);

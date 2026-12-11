@@ -1,6 +1,6 @@
 import type { HydratedDocument } from "mongoose";
-import type { ScanAnalysis, TailorCompletion } from "../../../shared/account.js";
-import type { TailoredResumeResult, TailorRequest } from "../../../shared/tailor.js";
+import type { ScanAnalysis, TailorCompletion } from "../../contracts/account.js";
+import type { TailoredResumeResult, TailorRequest } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
 import { duplicateKey, requireDatabase } from "../database.js";
 import { Scan, type ScanData } from "../models/scan.model.js";

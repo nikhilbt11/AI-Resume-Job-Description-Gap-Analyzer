@@ -1,5 +1,5 @@
 import { ApiError, GoogleGenAI, Type, type Schema } from "@google/genai";
-import type { JdSummary, MatchedKeyword, MissingKeyword } from "../../../shared/tailor.js";
+import type { JdSummary, MatchedKeyword, MissingKeyword } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
 import type { ResumeChunk } from "./parser.service.js";
 

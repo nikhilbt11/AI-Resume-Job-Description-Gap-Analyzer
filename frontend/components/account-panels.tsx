@@ -5,13 +5,15 @@ import type { AccountSession, SavedScan, ScanListItem } from "../../shared/accou
 import { authenticate, deleteScan, getScan, listScans } from "../lib/account";
 import { ApiError } from "../lib/api";
 
-function Panel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Panel({ title, onClose, children, suspended = false }: {
+  title: string; onClose: () => void; children: ReactNode; suspended?: boolean;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = dialog.current;
-    element?.showModal();
+    if (!suspended) element?.showModal();
     return () => element?.close();
-  }, []);
+  }, [suspended]);
   return (
     <dialog ref={dialog} className="account-panel" aria-label={title} onCancel={(event) => {
       event.preventDefault();
@@ -160,8 +162,4 @@ export function HistoryPanel({ token, onClose, onOpen, onDeleted, onExpired }: {
       </ul>}
     </Panel>
   );
-}
-
-export function CreditsPanel({ onClose }: { onClose: () => void }) {
-  return <Panel title="Credit packs" onClose={onClose}><p>Credit packs will be available when checkout opens.</p></Panel>;
 }

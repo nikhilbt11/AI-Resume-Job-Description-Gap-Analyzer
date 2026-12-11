@@ -41,15 +41,22 @@ async function withTimeout<T>(
 }
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly code?: string, public readonly status?: number) {
+  constructor(message: string, public readonly code?: string, public readonly status?: number, public readonly retryAfter?: number) {
     super(message);
   }
 }
 
-function readData(result: unknown, status?: number): unknown {
+export function errorMessage(failure: unknown, fallback: string) {
+  if (failure instanceof ApiError && failure.status === 429) {
+    return failure.message + (failure.retryAfter ? " Retry in " + failure.retryAfter + " seconds." : "");
+  }
+  return failure instanceof Error ? failure.message : fallback;
+}
+
+function readData(result: unknown, status?: number, retryAfter?: number): unknown {
   if (isRecord(result)) {
     if (result.success === false && typeof result.message === "string") {
-      throw new ApiError(result.message, typeof result.code === "string" ? result.code : undefined, status);
+      throw new ApiError(result.message, typeof result.code === "string" ? result.code : undefined, status, retryAfter);
     }
     if (result.success === true && "data" in result) return result.data;
   }
@@ -60,7 +67,7 @@ async function jsonData(response: Response): Promise<unknown> {
   if (!response.headers.get("Content-Type")?.includes("application/json")) {
     throw new ApiError("The API returned HTTP " + response.status + ".", undefined, response.status);
   }
-  return readData(await response.json(), response.status);
+  return readData(await response.json(), response.status, Number(response.headers.get("Retry-After")) || undefined);
 }
 
 export async function request(path: string, signal: AbortSignal, init?: RequestInit) {

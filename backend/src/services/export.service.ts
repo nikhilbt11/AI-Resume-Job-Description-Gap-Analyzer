@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { BorderStyle, Document, ExternalHyperlink, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import PDFDocument from "pdfkit";
-import type { FinalResumePayload } from "../../../shared/resume-export.js";
+import type { FinalResumePayload } from "../../contracts/resume-export.js";
 import { durationBadge, githubLabel, linkedinLabel, resumeBulletMarker } from "./parser.service.js";
 
 type LineKind = "name" | "contact" | "heading" | "title" | "detail" | "text" | "bullet";

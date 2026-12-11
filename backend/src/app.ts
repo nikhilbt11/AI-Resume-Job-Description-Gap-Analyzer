@@ -6,6 +6,7 @@ import { createGuestQuota, createGuestRouter } from "./guest.js";
 import { createAnalyzeRouter } from "./routes/analyze.route.js";
 import { createAuthRouter } from "./routes/auth.route.js";
 import { createExportRouter } from "./routes/export.route.js";
+import { createPaymentRouter, type PaymentConfig } from "./routes/payment.route.js";
 import { createScansRouter } from "./routes/scans.route.js";
 import { createTailorRouter } from "./routes/tailor.route.js";
 import { createAuth } from "./middleware/auth.middleware.js";
@@ -13,16 +14,24 @@ import { createScanRegistry } from "./scan-registry.js";
 
 type Health = { status: "ok"; uptime: number; timestamp: string };
 
-export function createApp(frontendUrl: string, options: { geminiApiKey?: string; jwtSecret?: string; bypassGuestLimit?: boolean } = {}) {
+export function createApp(frontendUrl: string, options: {
+  geminiApiKey?: string;
+  jwtSecret?: string;
+  bypassGuestLimit?: boolean;
+  payments?: PaymentConfig;
+  trustProxyHops?: number;
+} = {}) {
   const app = express();
   const bypass = options.bypassGuestLimit === true;
   const guestQuota = createGuestQuota(bypass);
   const auth = createAuth(options.jwtSecret);
   const scans = createScanRegistry();
+  if (options.trustProxyHops) app.set("trust proxy", options.trustProxyHops);
   app.disable("x-powered-by");
   app.use(helmet());
-  app.use(cors({ origin: frontendUrl }));
+  app.use(cors({ origin: ["http://localhost:3000", frontendUrl], exposedHeaders: ["Retry-After"] }));
   app.use(auth.optionalAuthMiddleware);
+  app.use("/api/payments", createPaymentRouter(auth, options.payments));
   app.use("/api/tailor", createTailorRouter(scans, guestQuota, options.geminiApiKey, bypass));
   app.use("/api/export", createExportRouter());
   app.use("/api/scans", createScansRouter(auth));

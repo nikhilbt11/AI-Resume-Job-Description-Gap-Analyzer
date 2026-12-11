@@ -10,7 +10,8 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc --project tsconfig.json",
     "start": "node dist/server.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:payments": "npm run build && node --test test/payments.test.mjs"
   },
   "dependencies": {
     "@expo-google-fonts/noto-sans": "^0.4.2",
@@ -25,7 +26,8 @@
     "mongoose": "^9.13.4",
     "multer": "^2.5.0",
     "pdf-parse": "^2.4.5",
-    "pdfkit": "^0.21.0"
+    "pdfkit": "^0.21.0",
+    "razorpay": "^2.9.8"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { ipKeyGenerator } from "express-rate-limit";
-import type { ScanAnalysis } from "../../shared/account.js";
-import type { TailorRequest } from "../../shared/tailor.js";
+import type { ScanAnalysis } from "../contracts/account.js";
+import type { TailorRequest } from "../contracts/tailor.js";
 import { HttpError } from "./api.js";
 
 export function fingerprint(payload: TailorRequest) {

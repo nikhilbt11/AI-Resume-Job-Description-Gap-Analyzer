@@ -1,6 +1,6 @@
 import { model, Schema, type Types } from "mongoose";
-import type { SavedReview, ScanAnalysis } from "../../../shared/account.js";
-import type { MatchedKeyword, MissingKeyword, TailoredResumeResult } from "../../../shared/tailor.js";
+import type { SavedReview, ScanAnalysis } from "../../contracts/account.js";
+import type { MatchedKeyword, MissingKeyword, TailoredResumeResult } from "../../contracts/tailor.js";
 
 export interface ScanData {
   scanId: string;

@@ -3,9 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AccountSession, SavedScan, TailorCompletion } from "../../shared/account.js";
 import { currentUser, sessionKey } from "../lib/account";
-import { ApiError, checkGuest, checkHealth, submitAnalysis, type GuestSession } from "../lib/api";
+import { ApiError, checkGuest, checkHealth, errorMessage, submitAnalysis, type GuestSession } from "../lib/api";
 import type { AnalysisResult, AnalysisStage } from "../lib/analysis";
-import { AuthPanel, CreditsPanel, HistoryPanel } from "./account-panels";
+import { AuthPanel, HistoryPanel } from "./account-panels";
+import { CreditPacks } from "./credit-packs";
+import { ErrorBanner } from "./error-banner";
 import { TailorWorkspace } from "./tailor-workspace";
 import { ResumeUpload } from "./resume-upload";
 
@@ -36,6 +38,7 @@ export function Workspace() {
   const [guestRefresh, setGuestRefresh] = useState(0);
   const [stage, setStage] = useState<Stage | null>(null);
   const [error, setError] = useState("");
+  const [confirmation, setConfirmation] = useState("");
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [account, setAccount] = useState<AccountSession | null>(null);
   const [restoring, setRestoring] = useState(true);
@@ -134,7 +137,7 @@ export function Workspace() {
   else if (!account && session?.scansRemaining === 0) actionHint = "Create an account to get 3 free credits.";
   else if (ready) actionHint = "Your resume text and job description are sent to Gemini for analysis.";
 
-  function resetResult() {
+  const resetResult = useCallback(() => {
     activeRequest.current?.abort();
     activeRequest.current = null;
     setResult(null);
@@ -142,7 +145,7 @@ export function Workspace() {
     setSavedId(undefined);
     setStage(null);
     setError("");
-  }
+  }, []);
 
   function signIn(next: AccountSession) {
     try { window.sessionStorage.setItem(sessionKey, next.token); } catch { /* Keep this session in memory. */ }
@@ -157,9 +160,20 @@ export function Workspace() {
     setAccount(null);
     setFile(null);
     setDescription("");
+    setConfirmation("");
     setGuest("checking");
     setDialog(null);
+  }, [resetResult]);
+
+  const updateCredits = useCallback((credits: number) => {
+    setAccount((current) => current && { ...current, user: { ...current.user, credits } });
   }, []);
+
+  function confirmPurchase(credits: number, added: number) {
+    updateCredits(credits);
+    setDialog(null);
+    setConfirmation(added + " credits added. Your balance is " + credits + ".");
+  }
 
   function handleAccountError(failure: unknown) {
     if (!(failure instanceof ApiError)) return;
@@ -171,7 +185,8 @@ export function Workspace() {
       signOut();
       setDialog("login");
     } else if (failure.code === "INSUFFICIENT_CREDITS" && account) {
-      setAccount((current) => current && { ...current, user: { ...current.user, credits: 0 } });
+      updateCredits(0);
+      setDialog("credits");
     }
   }
 
@@ -180,7 +195,7 @@ export function Workspace() {
       setSavedId(completed.savedScanId);
       const credits = completed.credits;
       if (credits !== undefined) {
-        setAccount((current) => current && { ...current, user: { ...current.user, credits } });
+        updateCredits(credits);
       }
     } else {
       setGuestRefresh((count) => count + 1);
@@ -217,7 +232,7 @@ export function Workspace() {
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : "The analysis failed. Try again.");
+        setError(errorMessage(failure, "The analysis failed. Try again."));
         handleAccountError(failure);
       }
     } finally {
@@ -227,6 +242,12 @@ export function Workspace() {
         if (!account) setGuestRefresh((count) => count + 1);
       }
     }
+  }
+
+  function retryConnection() {
+    setConnection("checking");
+    setGuest("checking");
+    setRetry((count) => count + 1);
   }
 
   return (
@@ -314,7 +335,11 @@ export function Workspace() {
               <button className="primary" type="button" disabled={!ready} onClick={analyze}>
                 {stage ? "Analyzing Resume" : "Analyze & Tailor Resume"} <span aria-hidden="true">→</span>
               </button>
-              {error && <p className="mt-3 text-sm text-[var(--danger)]" role="alert">{error}</p>}
+              {error && <ErrorBanner message={error} onRetry={ready ? analyze : undefined} />}
+              {connection === "offline" && <ErrorBanner message="The analysis API is offline." onRetry={retryConnection} />}
+              {account && !hasCredit && (
+                <button className="text-action mt-2" type="button" onClick={() => setDialog("credits")}>Buy credits to continue</button>
+              )}
               {!stage && <p className="mt-2.5 text-center text-xs text-[var(--muted)]">{actionHint}</p>}
             </div>
           </section>
@@ -361,6 +386,14 @@ export function Workspace() {
             ) : null}
           </section>
         </div>
+        <details className="engineering-notes">
+          <summary>How it works</summary>
+          <dl>
+            <div><dt>RAG embeddings</dt><dd>Match job requirements to relevant passages in your resume, including related wording.</dd></div>
+            <div><dt>Anti-hallucination grounding</dt><dd>Check suggested edits against your resume evidence before you review them.</dd></div>
+            <div><dt>ATS export</dt><dd>Download your reviewed resume as a single-column, selectable-text PDF or Word document.</dd></div>
+          </dl>
+        </details>
       </main>
 
       <footer className="site-width footer">
@@ -370,11 +403,7 @@ export function Workspace() {
             <span className="status-dot" aria-hidden="true" />{statusLabel}
           </p>
           {(connection === "offline" || (!account && guestUnavailable)) && (
-            <button type="button" className="text-action" onClick={() => {
-              setConnection("checking");
-              setGuest("checking");
-              setRetry((count) => count + 1);
-            }}>Retry</button>
+            <button type="button" className="text-action" onClick={retryConnection}>Retry</button>
           )}
         </div>
       </footer>
@@ -382,10 +411,19 @@ export function Workspace() {
         <AuthPanel key={dialog} initialMode={dialog} onClose={() => setDialog(null)} onSignIn={signIn}
           guestLimit={dialog === "register"} />
       )}
-      {dialog === "credits" && account && <CreditsPanel onClose={() => setDialog(null)} />}
+      {dialog === "credits" && account && (
+        <CreditPacks account={account} onClose={() => setDialog(null)} onBalance={updateCredits}
+          onPurchased={confirmPurchase} onAccountError={handleAccountError} />
+      )}
       {dialog === "history" && account && (
         <HistoryPanel token={account.token} onClose={() => setDialog(null)} onOpen={openScan}
           onDeleted={(id) => { if (savedId === id) resetResult(); }} onExpired={signOut} />
+      )}
+      {confirmation && (
+        <div className="confirmation-toast">
+          <p role="status">{confirmation}</p>
+          <button className="text-action" type="button" onClick={() => setConfirmation("")}>Dismiss</button>
+        </div>
       )}
     </div>
   );

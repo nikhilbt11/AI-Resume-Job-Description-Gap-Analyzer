@@ -1,7 +1,7 @@
 import { json, Router } from "express";
 import type { Request } from "express";
-import type { ReviewDecision, SavedReview, SavedScan, ScanListItem } from "../../../shared/account.js";
-import type { TailoredResumeResult } from "../../../shared/tailor.js";
+import type { ReviewDecision, SavedReview, SavedScan, ScanListItem } from "../../contracts/account.js";
+import type { TailoredResumeResult } from "../../contracts/tailor.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import type { Auth } from "../middleware/auth.middleware.js";
 import { Scan, type ScanData } from "../models/scan.model.js";

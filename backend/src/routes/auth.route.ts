@@ -2,7 +2,7 @@ import { Router } from "express";
 import type { Request } from "express";
 import { rateLimit } from "express-rate-limit";
 import bcrypt from "bcryptjs";
-import type { AccountUser, AccountSession } from "../../../shared/account.js";
+import type { AccountUser, AccountSession } from "../../contracts/account.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import { duplicateKey, requireDatabase } from "../database.js";
 import type { Auth } from "../middleware/auth.middleware.js";

@@ -1,8 +1,8 @@
 import { PDFParse, PasswordException } from "pdf-parse";
-import type { ResumeChunk } from "../../../shared/tailor.js";
+import type { ResumeChunk } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
 
-export type { ResumeChunk } from "../../../shared/tailor.js";
+export type { ResumeChunk } from "../../contracts/tailor.js";
 
 const headings = new Map([
   ["summary", "Summary"],

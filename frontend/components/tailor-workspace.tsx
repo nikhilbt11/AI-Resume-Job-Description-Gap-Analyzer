@@ -5,9 +5,10 @@ import type { SavedScan, TailorCompletion } from "../../shared/account.js";
 import type { TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
 import type { AnalysisResult } from "../lib/analysis";
 import { saveReview } from "../lib/account";
-import { submitTailoring } from "../lib/api";
+import { errorMessage, submitTailoring } from "../lib/api";
 import { buildReview, cleanSuggestedSkills, finalResumePayload, reviewItems, type Decision, type ResumeReview } from "../lib/tailor";
 import { AnalysisResults } from "./analysis-results";
+import { ErrorBanner } from "./error-banner";
 import { ResumeExport } from "./resume-export";
 
 function HighlightedText({ text, keywords }: { text: string; keywords: string[] }) {
@@ -221,7 +222,7 @@ export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountE
       setTab("review");
     } catch (failure) {
       if (!controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : "Tailoring could not be completed.");
+        setError(errorMessage(failure, "Tailoring could not be completed."));
         onAccountError(failure);
       }
     } finally {
@@ -268,7 +269,7 @@ export function TailorWorkspace({ analysis, token, saved, onComplete, onAccountE
                 Generate Tailored Resume (Anti-Hallucination)
               </button>
               {pending && <p className="mt-2 text-xs text-[var(--muted)]" role="status">Grounding suggestions in your resume…</p>}
-              {error && <p className="mt-2 text-sm text-[var(--danger)]" role="alert">{error}</p>}
+              {error && <ErrorBanner message={error} onRetry={pending ? undefined : generate} />}
             </div>
           )}
           <AnalysisResults result={analysis} />

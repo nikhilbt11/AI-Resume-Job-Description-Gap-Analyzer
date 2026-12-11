@@ -48,6 +48,11 @@
 
 ## Part 6 · Payments and release
 
-- [ ] Add Razorpay credit packs, signature validation, and idempotent credit fulfillment.
-- [ ] Complete release verification, retention policy, and deployment setup.
+- [x] Add server-owned Razorpay packs, order creation, capture verification, signed webhooks, and private billing history.
+- [x] Make webhook and client fulfillment share a retry-safe credit grant.
+- [x] Add mobile pricing and checkout, purchase feedback, error retries, and engineering highlights.
+- [x] Verify production builds, strict TypeScript, API startup, concurrent fulfillment with local MongoDB, and mobile checkout with a simulated Razorpay response.
+- [x] Document retention and the Vercel, Railway, Atlas, and Razorpay setup in [DEPLOYMENT.md](DEPLOYMENT.md).
+
+All six implementation parts are complete. The hosted release checklist includes a Razorpay Test Mode purchase and webhook delivery using the deployment's credentials.
 

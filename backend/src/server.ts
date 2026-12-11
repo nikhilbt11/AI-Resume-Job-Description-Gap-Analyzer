@@ -12,6 +12,10 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const frontendUrl = new URL(process.env.FRONTEND_URL ?? "http://localhost:3000").origin;
 const mongoUri = process.env.MONGODB_URI?.trim();
 const jwtSecret = process.env.JWT_SECRET?.trim();
+const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 0);
+if (!Number.isSafeInteger(trustProxyHops) || trustProxyHops < 0) {
+  throw new Error("TRUST_PROXY_HOPS must be a non-negative integer.");
+}
 if (jwtSecret && Buffer.byteLength(jwtSecret) < 32) {
   throw new Error("JWT_SECRET must be at least 32 bytes.");
 }
@@ -31,6 +35,12 @@ if (!mongoUri || !jwtSecret) {
 const app = createApp(frontendUrl, {
   geminiApiKey: process.env.GEMINI_API_KEY,
   jwtSecret,
+  trustProxyHops,
+  payments: {
+    keyId: process.env.RAZORPAY_KEY_ID?.trim(),
+    keySecret: process.env.RAZORPAY_KEY_SECRET?.trim(),
+    webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET?.trim(),
+  },
   bypassGuestLimit: process.env.NODE_ENV !== "production" && process.env.DEV_BYPASS_LIMIT === "true",
 });
 
