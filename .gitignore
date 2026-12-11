@@ -1,0 +1,9 @@
+node_modules/
+.npm-cache/
+.next/
+dist/
+*.tsbuildinfo
+.env*
+!.env.example
+!.env.local.example
+frontend/next-env.d.ts
