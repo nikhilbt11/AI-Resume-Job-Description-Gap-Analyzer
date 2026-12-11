@@ -13,6 +13,7 @@ function isUser(value: unknown): value is AccountUser {
     typeof value.email === "string" && typeof value.credits === "number" && Number.isInteger(value.credits) &&
     value.credits >= 0 && (value.bypassLimit === undefined || value.bypassLimit === true) &&
     (value.freeTrialCapped === undefined || value.freeTrialCapped === true) &&
+    (value.needsGoogleLink === undefined || value.needsGoogleLink === true) &&
     (value.avatarUrl === undefined || typeof value.avatarUrl === "string");
 }
 
@@ -49,24 +50,17 @@ function authorized(token: string) {
   return { Authorization: "Bearer " + token };
 }
 
-async function authenticateRequest(mode: "login" | "register" | "google", input: object, signal: AbortSignal): Promise<AccountSession> {
-  const deviceId = mode === "login" ? undefined : signupDevice();
-  const data = await request("/api/auth/" + mode, signal, {
-    method: "POST", headers: { "Content-Type": "application/json", ...(deviceId ? { "X-Device-Id": deviceId } : {}) },
-    body: JSON.stringify(input),
+export async function authenticateWithGoogle(idToken: string, signal: AbortSignal, existingToken?: string): Promise<AccountSession> {
+  const deviceId = signupDevice();
+  const data = await request("/api/auth/google", signal, {
+    method: "POST", headers: {
+      "Content-Type": "application/json", ...(deviceId ? { "X-Device-Id": deviceId } : {}),
+      ...(existingToken ? authorized(existingToken) : {}),
+    },
+    body: JSON.stringify({ idToken }),
   });
   if (!isRecord(data) || typeof data.token !== "string" || !isUser(data.user)) throw new Error("Unexpected sign-in response.");
   return { token: data.token, user: data.user };
-}
-
-export function authenticate(
-  mode: "login" | "register", input: { email: string; password: string; name?: string }, signal: AbortSignal,
-) {
-  return authenticateRequest(mode, input, signal);
-}
-
-export function authenticateWithGoogle(idToken: string, signal: AbortSignal, password?: string) {
-  return authenticateRequest("google", { idToken, password }, signal);
 }
 
 export async function currentUser(token: string, signal: AbortSignal): Promise<AccountUser> {

@@ -6,6 +6,7 @@ export interface AccountUser {
   email: string;
   credits: number;
   avatarUrl?: string;
+  needsGoogleLink?: true;
   freeTrialCapped?: true;
   bypassLimit?: true;
 }

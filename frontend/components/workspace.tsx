@@ -43,7 +43,7 @@ export function Workspace() {
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [account, setAccount] = useState<AccountSession | null>(null);
   const [restoring, setRestoring] = useState(true);
-  const [dialog, setDialog] = useState<"login" | "register" | "history" | "credits" | null>(null);
+  const [dialog, setDialog] = useState<"auth" | "history" | "credits" | null>(null);
   const [saved, setSaved] = useState<SavedScan | undefined>();
   const [savedId, setSavedId] = useState<string | undefined>();
   const [view, setView] = useState(0);
@@ -120,7 +120,7 @@ export function Workspace() {
           setGuest(session);
           if (session.scansRemaining === 0 && !guestPrompted.current) {
             guestPrompted.current = true;
-            setDialog((current) => current ?? "register");
+            setDialog((current) => current ?? "auth");
           }
         }
       })
@@ -167,7 +167,7 @@ export function Workspace() {
 
   function signIn(next: AccountSession) {
     try { window.sessionStorage.setItem(sessionKey, next.token); } catch { /* Keep this session in memory. */ }
-    resetResult();
+    if (next.user.id !== account?.user.id) resetResult();
     setAccount(next);
     setDialog(afterSignIn.current);
     afterSignIn.current = null;
@@ -198,11 +198,11 @@ export function Workspace() {
     if (!(failure instanceof ApiError)) return;
     if (failure.code === "GUEST_LIMIT_REACHED") {
       guestPrompted.current = true;
-      setDialog("register");
+      setDialog("auth");
       setGuestRefresh((count) => count + 1);
     } else if (failure.status === 401 && account) {
       signOut();
-      setDialog("login");
+      setDialog("auth");
     } else if (failure.code === "INSUFFICIENT_CREDITS" && account) {
       updateCredits(0);
       setDialog("credits");
@@ -300,7 +300,13 @@ export function Workspace() {
                         width={32} height={32} referrerPolicy="no-referrer" onError={(event) => { event.currentTarget.hidden = true; }} />
                     )}
                   </summary>
-                  <div><strong>{account.user.name}</strong><p>{account.user.email}</p><button type="button" className="text-action" onClick={signOut}>Logout</button></div>
+                  <div>
+                    <strong>{account.user.name}</strong><p>{account.user.email}</p>
+                    {account.user.needsGoogleLink && (
+                      <button type="button" className="text-action block mb-2" onClick={() => setDialog("auth")}>Link Google account</button>
+                    )}
+                    <button type="button" className="text-action" onClick={signOut}>Logout</button>
+                  </div>
                 </details>
               </>
             ) : (
@@ -309,8 +315,8 @@ export function Workspace() {
                   <span className="status-dot" aria-hidden="true" />
                   {restoring ? "Checking account" : guestLabel}
                 </span>
-                <button type="button" className="sign-in" disabled={restoring} onClick={() => setDialog("login")}>
-                  Sign In / Free 3 Credits
+                <button type="button" className="sign-in" disabled={restoring} onClick={() => setDialog("auth")}>
+                  Sign In
                 </button>
               </>
             )}
@@ -465,13 +471,13 @@ export function Workspace() {
         </div>
         </div>
       </footer>
-      {(dialog === "login" || dialog === "register") && (
-        <AuthPanel key={dialog} initialMode={dialog} onClose={() => { afterSignIn.current = null; setDialog(null); }} onSignIn={signIn}
-          guestLimit={dialog === "register"} />
+      {dialog === "auth" && (
+        <AuthPanel existingToken={account?.user.needsGoogleLink ? account.token : undefined}
+          onClose={() => { afterSignIn.current = null; setDialog(null); }} onSignIn={signIn} />
       )}
       {dialog === "credits" && (
         <CreditPacks account={account} onClose={() => setDialog(null)}
-          onSignIn={() => { afterSignIn.current = "credits"; setDialog("login"); }} onBalance={updateCredits}
+          onSignIn={() => { afterSignIn.current = "credits"; setDialog("auth"); }} onBalance={updateCredits}
           onPurchased={confirmPurchase} onAccountError={handleAccountError} />
       )}
       {dialog === "history" && account && (

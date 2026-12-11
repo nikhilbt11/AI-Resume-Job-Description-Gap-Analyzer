@@ -7,6 +7,7 @@ import Razorpay from "razorpay";
 import { createApp } from "../dist/app.js";
 import { connectDatabase } from "../dist/database.js";
 import { Transaction } from "../dist/models/transaction.model.js";
+import { googleFixture } from "./google-fixture.mjs";
 
 const mongo = process.env.PAYMENT_TEST_MONGO_URI;
 const keySecret = "fake-razorpay-api-secret";
@@ -15,6 +16,7 @@ const differentOrigin = "https://resume.example.test";
 const sign = (secret, bytes) => createHmac("sha256", secret).update(bytes).digest("hex");
 
 test("Razorpay can grant a captured order only once across delivery paths", { skip: !mongo }, async (t) => {
+  const { clientId, credential } = googleFixture(t);
   const name = "resume_gap_payment_test_" + randomUUID().replaceAll("-", "");
   const uri = new URL(mongo);
   uri.pathname = "/" + name;
@@ -35,6 +37,7 @@ test("Razorpay can grant a captured order only once across delivery paths", { sk
   async function start() {
     const server = createApp(differentOrigin, {
       jwtSecret: "fake-local-test-jwt-secret-with-32-bytes",
+      googleClientId: clientId,
       payments: { keyId: "rzp_test_example", keySecret, webhookSecret },
     }).listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -63,8 +66,8 @@ test("Razorpay can grant a captured order only once across delivery paths", { sk
   }
   const api = await start();
   const secondApi = await start();
-  const makeAccount = async (email) => (await api("/auth/register", {
-    json: { email, name: "Sample Buyer", password: "TestPassword123" }, status: 201,
+  const makeAccount = async (email) => (await api("/auth/google", {
+    json: { idToken: credential(email) }, status: 201,
   })).result.data.token;
   const token = await makeAccount("buyer@example.test");
   const other = await makeAccount("other@example.test");

@@ -9,7 +9,6 @@ export interface UserData {
   trialIpSlot?: number;
   trialDeviceSlot?: number;
   freeTrialCapped?: boolean;
-  passwordHash?: string;
   googleId?: string;
   avatarUrl?: string;
   authProvider: "local" | "google";
@@ -29,7 +28,6 @@ const userSchema = new Schema<UserData>({
   trialIpSlot: { type: Number, enum: [0, 1], select: false },
   trialDeviceSlot: { type: Number, enum: [0, 1], select: false },
   freeTrialCapped: { type: Boolean, default: false },
-  passwordHash: { type: String, select: false },
   googleId: { type: String, select: false },
   avatarUrl: { type: String },
   authProvider: { type: String, enum: ["local", "google"], default: "local" },

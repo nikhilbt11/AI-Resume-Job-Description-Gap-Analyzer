@@ -1,7 +1,6 @@
 import { Router } from "express";
 import type { Request } from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
-import bcrypt from "bcryptjs";
 import { OAuth2Client } from "google-auth-library";
 import type { AccountUser, AccountSession } from "../../contracts/account.js";
 import { HttpError, type ApiResponse } from "../api.js";
@@ -20,7 +19,7 @@ function signupSignals(request: Pick<Request, "ip" | "get">) {
     deviceId: device && devicePattern.test(device) ? device.toLowerCase() : undefined };
 }
 
-async function createSignup(account: Pick<UserData, "name" | "email" | "passwordHash" | "signupIp" |
+async function createSignup(account: Pick<UserData, "name" | "email" | "signupIp" |
   "deviceId" | "googleId" | "avatarUrl" | "authProvider"> & { canonicalEmail: string }) {
   if (account.signupIp) {
     for (const trialIpSlot of trialSlots) {
@@ -46,28 +45,13 @@ function googleAvatar(picture: string | undefined) {
   return undefined;
 }
 
-function credentials(body: unknown) {
-  if (!body || typeof body !== "object" || !("email" in body) || !("password" in body) ||
-      typeof body.email !== "string" || typeof body.password !== "string") {
-    throw new HttpError(400, "Enter an email and password.");
-  }
-  const email = body.email.trim().toLowerCase();
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new HttpError(400, "Enter a valid email address.");
-  }
-  const password = body.password;
-  if (password.length < 8 || Buffer.byteLength(password, "utf8") > 72) {
-    throw new HttpError(400, "Use a password of at least 8 characters and no more than 72 bytes.");
-  }
-  return { email, password };
-}
-
 export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: string) {
   const router = Router();
   const google = googleClientId ? new OAuth2Client(googleClientId) : undefined;
-  function profile(user: Pick<UserData, "name" | "email" | "credits" | "avatarUrl" | "freeTrialCapped"> & { _id: { toString(): string } }): AccountUser {
+  function profile(user: Pick<UserData, "name" | "email" | "credits" | "avatarUrl" | "freeTrialCapped" | "googleId"> & { _id: { toString(): string } }): AccountUser {
     return { id: user._id.toString(), name: user.name, email: user.email, credits: user.credits,
       ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
+      ...(!user.googleId ? { needsGoogleLink: true } : {}),
       ...(user.freeTrialCapped ? { freeTrialCapped: true } : {}),
       ...(bypass ? { bypassLimit: true } : {}) };
   }
@@ -75,47 +59,17 @@ export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: s
     windowMs: 15 * 60_000, limit: 20, standardHeaders: "draft-8", legacyHeaders: false,
     handler: (_request, _response, next) => next(new HttpError(429, "Too many sign-in attempts. Try again later.")),
   });
+  router.post(["/login", "/register"], (_request, response) => {
+    response.set("Cache-Control", "no-store").status(410).json({
+      success: false, message: "Please sign in using Google",
+    } satisfies ApiResponse);
+  });
+
   router.use((_request, response, next) => {
     response.set("Cache-Control", "no-store");
     if (!auth.configured) return next(new HttpError(503, "Authentication is unavailable until JWT_SECRET is configured."));
     requireDatabase();
     return next();
-  });
-
-  router.post("/register", attempts, async (request: Request<Record<string, never>, unknown, unknown>, response) => {
-    const { body } = request;
-    const { email, password } = credentials(body);
-    const { canonicalEmail, disposable } = signupEmail(email);
-    if (!canonicalEmail) throw new HttpError(400, "Enter a valid email address.");
-    if (disposable) throw new HttpError(400, "Use a permanent email address to register.", "DISPOSABLE_EMAIL");
-    const name = body && typeof body === "object" && "name" in body && typeof body.name === "string" ? body.name.trim() : "";
-    if (!name || name.length > 120) throw new HttpError(400, "Enter a name of up to 120 characters.");
-
-    const passwordHash = await bcrypt.hash(password, 12);
-    try {
-      const account = await createSignup({ name, email, canonicalEmail, passwordHash, authProvider: "local", ...signupSignals(request) });
-      const user = profile(account);
-      response.status(201).json({
-        success: true, message: user.freeTrialCapped ? trialLimitMessage : "Account created.", data: { user, token: auth.tokenFor(user.id) },
-      } satisfies ApiResponse<AccountSession>);
-    } catch (error) {
-      if (duplicateKey(error)) throw new HttpError(409, "An account with that email already exists. Sign in instead.");
-      throw error;
-    }
-  });
-
-  router.post("/login", attempts, async (request: Request<Record<string, never>, unknown, unknown>, response) => {
-    const { email, password } = credentials(request.body);
-    const account = await User.findOne({ email }).select("+passwordHash");
-    if (!account?.passwordHash) {
-      await bcrypt.hash(password, 12);
-      throw new HttpError(401, "Email or password is incorrect.");
-    }
-    if (!(await bcrypt.compare(password, account.passwordHash))) throw new HttpError(401, "Email or password is incorrect.");
-    const user = profile(account);
-    response.json({
-      success: true, message: "Signed in.", data: { user, token: auth.tokenFor(user.id) },
-    } satisfies ApiResponse<AccountSession>);
   });
 
   router.post("/google", attempts, async (request: Request<Record<string, never>, unknown, unknown>, response) => {
@@ -138,10 +92,13 @@ export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: s
     const { canonicalEmail, disposable } = signupEmail(email);
     if (!canonicalEmail) throw new HttpError(400, "Google did not provide a valid email address.");
     const avatarUrl = googleAvatar(identity.picture);
-    const matchingAccount = async () => await User.findOne({ googleId }).select("+googleId +passwordHash") ??
-      await User.findOne({ email }).select("+googleId +passwordHash") ??
-      await User.findOne({ canonicalEmail }).select("+googleId +passwordHash");
+    const matchingAccount = async () => await User.findOne({ googleId }).select("+googleId") ??
+      await User.findOne({ email }).select("+googleId") ??
+      await User.findOne({ canonicalEmail }).select("+googleId");
     let account = await matchingAccount();
+    if (request.user && request.user.id !== account?.id) {
+      throw new HttpError(409, "Choose the Google account that matches your ResumeGap email.");
+    }
     let created = false;
     if (!account) {
       if (disposable) throw new HttpError(400, "Use a permanent email address to register.", "DISPOSABLE_EMAIL");
@@ -160,20 +117,17 @@ export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: s
       throw new HttpError(409, "This email is already linked to another Google account.");
     }
     if (!account.googleId) {
-      // Existing local addresses were never verified. Linking requires proof of the existing account.
-      const password = "password" in body && typeof body.password === "string" ? body.password : "";
-      if (request.user?.id !== account.id) {
-        if (!password) throw new HttpError(409, "Enter your existing ResumeGap password to link Google.", "GOOGLE_LINK_CONFIRMATION");
-        if (Buffer.byteLength(password, "utf8") > 72 || !account.passwordHash || !await bcrypt.compare(password, account.passwordHash)) {
-          throw new HttpError(401, "The existing ResumeGap password is incorrect.");
-        }
+      // A verified Google claim is authoritative for Gmail and Google Workspace mailboxes.
+      const authoritative = canonicalEmail.endsWith("@gmail.com") || Boolean(identity.hd);
+      if (!authoritative && request.user?.id !== account.id) {
+        throw new HttpError(409, "To link this existing account, continue from its active ResumeGap session.", "GOOGLE_LINK_SESSION_REQUIRED");
       }
       try {
         const linked = await User.findOneAndUpdate(
           { _id: account._id, $or: [{ googleId: { $exists: false } }, { googleId }] },
-          { $set: { googleId, ...(avatarUrl && !account.avatarUrl ? { avatarUrl } : {}) } },
+          { $set: { googleId, authProvider: "google", ...(avatarUrl && !account.avatarUrl ? { avatarUrl } : {}) } },
           { returnDocument: "after" },
-        );
+        ).select("+googleId");
         if (!linked) throw new HttpError(409, "This email is already linked to another Google account.");
         account = linked;
       } catch (error) {
@@ -182,7 +136,7 @@ export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: s
       }
     } else if (avatarUrl && !account.avatarUrl) {
       const updated = await User.findOneAndUpdate({ _id: account._id, googleId, avatarUrl: { $exists: false } },
-        { $set: { avatarUrl } }, { returnDocument: "after" });
+        { $set: { avatarUrl } }, { returnDocument: "after" }).select("+googleId");
       if (updated) account = updated;
     }
     const user = profile(account);
@@ -193,7 +147,7 @@ export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: s
   });
 
   router.get("/me", auth.requireAuthMiddleware, async (request, response) => {
-    const account = await User.findById(request.user?.id).select("name email credits freeTrialCapped avatarUrl");
+    const account = await User.findById(request.user?.id).select("name email credits freeTrialCapped avatarUrl +googleId");
     if (!account) throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
     response.json({ success: true, message: "Account loaded.", data: profile(account) } satisfies ApiResponse<AccountUser>);
   });

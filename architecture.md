@@ -97,9 +97,8 @@ JSON responses use the envelope `{ success: boolean, message: string, data?: unk
 | Implemented | `POST /api/guest/session` | JSON `{ guestId: string }` with a v4 UUID | `{ guestId: string, scansRemaining: 0 \| 1, bypassLimit?: true }` |
 | Implemented | `POST /api/analyze` | Multipart fields `resume` (PDF up to 5 MB), `jdText` (50–20,000 trimmed characters), and `guestId` (v4 UUID) or account bearer token | Scan ID, role title, 0–100 baseline score, keyword evidence and gaps, resume chunks, and JD summary |
 | Implemented | `POST /api/tailor` | JSON with the original `scanId`, `chunks`, `jdSummary`, `matchedKeywords`, and `missingKeywords` | Structured resume, evidence, projected score, and optional saved scan ID and live credits |
-| Implemented | `POST /api/auth/register` | JSON name, email, and password | Bearer token and new user profile with three credits |
-| Implemented | `POST /api/auth/login` | JSON email and password | Bearer token and user profile |
-| Implemented | `POST /api/auth/google` | JSON Google ID token and existing account password when linking | Bearer token, wallet balance, and profile avatar when available |
+| Retired | `POST /api/auth/register` or `POST /api/auth/login` | Legacy endpoints | `410 Gone` with Google sign-in guidance |
+| Implemented | `POST /api/auth/google` | JSON Google ID token, plus an existing ResumeGap bearer token for session-based linking | Bearer token, wallet balance, and profile avatar when available |
 | Implemented | `GET /api/auth/me` | Account bearer token | User profile and live credit balance |
 | Implemented | `GET /api/scans` | Account bearer token | Owner's completed scans, newest first |
 | Implemented | `GET /api/scans/:id` | Account bearer token | Full analysis, tailored resume, and saved review |
@@ -131,7 +130,7 @@ The Part 4 preview and download requests use the same finalized payload derived 
 
 | Collection | Fields and indexes |
 | --- | --- |
-| Users | Unique normalized email, name, bcrypt password hash, credit balance, scan count, debit receipts, and creation time |
+| Users | Unique normalized email and Google subject, name, profile avatar, credit balance, scan count, debit receipts, and creation time |
 | Scans | Unique analysis UUID, owner, analysis fingerprint, job text, source evidence, ATS scores, tailored result, review draft, and completion state. Indexed by owner, state, and creation time |
 | Transactions | Owner, unique Razorpay order ID, unique payment ID when present, amount in INR, credits, status, and creation time |
 
@@ -139,7 +138,7 @@ A completed tailoring result is staged before the wallet debit. The conditional 
 
 Registration blocks known disposable email domains. Gmail and Googlemail aliases share one canonical mailbox. Startup backfills historical mailboxes for uniqueness and preserves existing login addresses and balances. New welcome grants reserve one of two slots per IP key and, when supplied, one of two slots per browser device ID. MongoDB enforces both reservations during the account insert. An IPv6 address uses its /56 subnet as the IP key. An exhausted slot set still permits a zero-credit account. The browser identifier comes from local storage, and the IP check also applies when that identifier is unavailable.
 
-Google Sign-In verifies the ID token and its audience server-side and identifies returning users by Google subject. Linking an existing password account requires proof of control of that account. A linked account keeps its local password, balance, and history. New Google accounts use the same welcome-credit limits as email registration.
+Google Sign-In verifies the ID token and its audience server-side and identifies returning users by Google subject. Existing accounts keep their balance and history. Matching Gmail and Google Workspace accounts link using verified Google claims. For other legacy email domains, an active ResumeGap session can use **Link Google account** from the account menu. Google does not attest to ongoing ownership of a third-party mailbox. [Google ID token guidance](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 
 Razorpay fulfillment binds its captured payment ID to the original local order. A unique index prevents one payment from being reused for another order. Both confirmation paths update the wallet and record the order’s grant receipt in one conditional write on the User document. They then mark the Transaction paid. If a process stops between those writes, the next confirmation finishes the history update using the existing receipt.
 
