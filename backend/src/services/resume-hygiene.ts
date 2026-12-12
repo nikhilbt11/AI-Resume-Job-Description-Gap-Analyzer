@@ -4,9 +4,9 @@ export const durationBadge = /^\d+\s*(?:days?|months?)$/i;
 const fragment = /\s*\|\s*(?:%|grade(?:\s*:)?)\s*(?=\||$)/gi;
 
 export function cleanResumeLine(value: string) {
-  const line = value.trim()
+  const line = normalizeResumeArtifacts(value.trim()
     .replace(/(\+?\d[\d ().-]{7,}\d)\s*@\s*(?=[\w.+-]+@[\w.-]+\.[a-z]{2,}\b)/gi, "$1 | ")
-    .replace(fragment, "").replace(/(?<=[\p{Ll}])-\s+(?=\p{Ll})/gu, "-").trim();
+    .replace(fragment, "").trim());
   return durationBadge.test(line) || /^(?:page\s+\d+\s*(?:(?:of|\/)\s*\d+)?\s*$|--\s*\d+\s+of\s+\d+\s*--$|powered by\b)/i.test(line)
     ? "" : line;
 }
@@ -37,6 +37,15 @@ export function normalizeRoleDates(value: string) {
     return month ? month + " " + year : year;
   }
   return value.replace(new RegExp(roleDateRange.source, "gi"), (_match, start: string, end: string) => format(start) + " – " + format(end));
+}
+
+export function normalizeResumeArtifacts(value: string) {
+  return normalizeRoleDates(value)
+    .replace(/(?<=[\p{L}\p{N}])-\s+(?=[\p{Ll}\p{N}])/gu, "-")
+    .replace(/\bYoutube\b/gi, "YouTube")
+    .replace(/\bGithub\b/gi, "GitHub")
+    .replace(/\bLinkedin\b/gi, "LinkedIn")
+    .replace(/\bAl(?=\s*(?:-\s*)?(?:powered|driven|based|model|models|automation|assistant|assistants|workflow|workflows)\b|\s*\/\s*ML\b)/gi, "AI");
 }
 
 export type ContactPart = { text: string; url?: string };

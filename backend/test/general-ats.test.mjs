@@ -6,9 +6,9 @@ import { strFromU8, unzipSync } from "fflate";
 import { PDFParse } from "pdf-parse";
 import PDFDocument from "pdfkit";
 import { createApp } from "../dist/app.js";
-import { chunkResume } from "../dist/services/parser.service.js";
+import { chunkResume, resumeActionStart } from "../dist/services/parser.service.js";
 import { computeGeneralAudit, generalBenchmark } from "../dist/services/general-ats.js";
-import { normalizeRoleDates, organizeFlatSkills, originalSkillGroups, substantiveChange } from "../dist/services/resume-hygiene.js";
+import { normalizeResumeArtifacts, normalizeRoleDates, organizeFlatSkills, originalSkillGroups, substantiveChange } from "../dist/services/resume-hygiene.js";
 import { tailorWording } from "../dist/services/tailor-wording.js";
 
 const skills = ["JavaScript", "TypeScript", "React", "Redux", "Next.js", "HTML", "CSS", "Tailwind CSS", "Node.js",
@@ -47,6 +47,17 @@ test("hygiene parses each source skill and standardizes dates without inventing 
   assert.equal(normalizeRoleDates("January 2021 - November 2023"), "Jan 2021 – Nov 2023");
   assert.equal(normalizeRoleDates("01/2024 to current"), "Jan 2024 – Present");
   assert.equal(normalizeRoleDates("2021 - 2023"), "2021 – 2023");
+  assert.equal(normalizeResumeArtifacts("production- ready Youtube Github Linkedin Al-powered; Al joined the team."),
+    "production-ready YouTube GitHub LinkedIn AI-powered; Al joined the team.");
+  assert.equal(normalizeResumeArtifacts("Mar 2024 - Jun 2026; Jan 2021 – Nov 2023"),
+    "Mar 2024 – Jun 2026; Jan 2021 – Nov 2023");
+  for (const verb of ["Architected", "Engineered", "Spearheaded", "Streamlined"]) {
+    assert.ok(resumeActionStart.test(verb + " reliable services."));
+  }
+  const normalizedResume = chunkResume("Experience\nEngineer - Example\nMar 2024 - Jun 2026\n• Architected Al-powered services with Github and Linkedin.");
+  const normalizedText = normalizedResume.map(({ content }) => content).join("\n");
+  assert.match(normalizedText, /Mar 2024 – Jun 2026/);
+  assert.match(normalizedText, /Architected AI-powered services with GitHub and LinkedIn/);
   assert.match(chunks.find(({ section }) => section === "Education").content, /Sep 2016 – Jun 2020/);
   const categorized = organizeFlatSkills([{ category: "Skills", items: skills }]);
   assert.ok(categorized.length > 1);

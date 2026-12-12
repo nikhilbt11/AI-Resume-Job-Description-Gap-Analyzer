@@ -1,7 +1,7 @@
 import { PDFParse, PasswordException } from "pdf-parse";
 import type { ResumeChunk } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
-import { cleanResumeLine, datedSection, distinctUrls, normalizeRoleDates, roleDateRange, resumeUrls } from "./resume-hygiene.js";
+import { cleanResumeLine, datedSection, distinctUrls, normalizeResumeArtifacts, normalizeRoleDates, roleDateRange, resumeUrls } from "./resume-hygiene.js";
 export { durationBadge } from "./resume-hygiene.js";
 
 export type { ResumeChunk } from "../../contracts/tailor.js";
@@ -37,8 +37,8 @@ const maxChunkLength = 850;
 const minChunkLength = 100;
 const overlapLength = 120;
 export const resumeBulletMarker = /^(?:[•●▪◦‣]\s*|[-*]\s+|\d{1,3}[.)]\s+)/u;
-export const resumeActionStart = /^(?:Achieved|Added|Analyzed|Applied|Assisted|Automated|Built|Collaborated|Configured|Contributed|Coordinated|Created|Deployed|Designed|Developed|Delivered|Documented|Enhanced|Established|Followed|Implemented|Improved|Integrated|Introduced|Launched|Led|Leveraged|Maintained|Managed|Migrated|Monitored|Optimized|Organized|Performed|Produced|Reduced|Resolved|Reviewed|Shipped|Supported|Tested|Tracked|Used|Utilized|Worked|Wrote)\b/u;
-const inlineBullet = new RegExp("(?<=\\.)\\s+(?=" + resumeActionStart.source.slice(1) + ")", "u");
+export const resumeActionStart = /^(?:Achieved|Added|Analyzed|Applied|Architected|Assisted|Automated|Built|Collaborated|Configured|Contributed|Coordinated|Created|Deployed|Designed|Developed|Delivered|Documented|Enhanced|Engineered|Established|Followed|Implemented|Improved|Integrated|Introduced|Launched|Led|Leveraged|Maintained|Managed|Migrated|Monitored|Optimized|Organized|Performed|Produced|Reduced|Resolved|Reviewed|Shipped|Spearheaded|Streamlined|Supported|Tested|Tracked|Used|Utilized|Worked|Wrote)\b/iu;
+const inlineBullet = new RegExp("(?<=\\.)\\s+(?=" + resumeActionStart.source.slice(1) + ")", "iu");
 export const contactEmail = /[\w.+-]+@[\w.-]+\.[\p{L}]{2,}/iu;
 export const headerExperience = /\b(?:i\s*t\s+|total\s+|work\s+)?experience\s*:\s*\d+(?:\.\d+)?\s*(?:years?|months?)\b/iu;
 export const linkedinLabel = /\bl\s*i\s*n\s*k\s*e\s*d\s*i\s*n\b/iu;
@@ -146,7 +146,9 @@ function normalizeParagraphs(lines: string[], section: string): string {
     afterContact = contact;
     blank = false;
   }
-  return paragraphs.map((line) => section === "Additional Information" ? line.replace(/,+\s*$/, "") : line).join("\n").trim();
+  return paragraphs.map((line) => normalizeResumeArtifacts(
+    section === "Additional Information" ? line.replace(/,+\s*$/, "") : line,
+  )).join("\n").trim();
 }
 
 function chunkText(content: string, overlap: number): string[] {

@@ -54,9 +54,8 @@ export function AnalysisResults({ result }: { result: AnalysisResult }) {
                 <strong>{score}<small> / 100</small></strong>
                 <meter min={0} max={100} value={score} aria-label={label + " score"} />
                 <p>{detail}</p>
-                {general && id === "impact" && baselineAudit.numericImpactMetrics === 0 && (
-                  <p className="impact-tip"><strong>Tip:</strong> Use the Live Studio Editor to add your real metrics
-                    (e.g., API latency reduction %, user scale, or modules delivered) to push your ATS score above 90%.</p>
+                {id === "impact" && baselineAudit.numericImpactMetrics === 0 && (
+                  <p className="impact-tip" role="status">External ATS checkers deduct ~10–15 pts when bullets lack numbers. Add real metrics in Live Studio (e.g., API latency %, user scale) to push your score above 90 across all ATS platforms.</p>
                 )}
               </li>
             ))}

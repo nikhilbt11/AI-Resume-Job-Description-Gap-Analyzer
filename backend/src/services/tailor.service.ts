@@ -4,7 +4,7 @@ import type {
 } from "../../contracts/tailor.js";
 import { computeGeneralAudit, engineeringEvidence } from "./general-ats.js";
 import { resumeDocumentChunks } from "./export.service.js";
-import { cleanResumeLine, distinctUrls, normalizeRoleDates, organizeFlatSkills, originalSkillGroups, roleDateRange, resumeUrls, substantiveChange } from "./resume-hygiene.js";
+import { cleanResumeLine, distinctUrls, normalizeResumeArtifacts, normalizeRoleDates, organizeFlatSkills, originalSkillGroups, roleDateRange, resumeUrls, substantiveChange } from "./resume-hygiene.js";
 import { HttpError } from "../api.js";
 import {
   cleanProjectTitle, contactEmail, durationBadge, githubLabel, headerExperience, isContactRow, linkedinLabel,
@@ -81,7 +81,7 @@ const systemInstruction = [
   "Check the entire resume, including Skills, Summary, and the entry’s tech stack and related bullets. A term can appear in a rewrite even if it is absent from the original bullet. Our evidence list gives examples of JD language supported elsewhere.",
   "Within the same role or project you can use a technology supported by that entry’s tech stack or another bullet about the same work. When only the broader resume supports a skill, frame it as a broader capability and keep the original work claim distinct. Example: 'Built a customer dashboard, with broader frontend experience in TypeScript.' Do not assert the dashboard used TypeScript if that link is missing.",
   "Preserve all original claims, qualifications and metrics. Never invent numbers, results, dates, credentials, employers, role titles, responsibilities or unlisted technologies.",
-  "Vary the opening action verbs across bullets. Use an appropriate verb for each documented action and avoid four or more bullets opening with the same verb. Retain existing scale or production evidence. Never add a metric, production claim, tool, or scope merely to improve an audit.",
+  "Vary opening action verbs across Experience and Projects. Do not start more than two bullets with the same action verb across the entire resume. Use an accurate verb for the documented action; options include Architected, Built, Implemented, Integrated, Spearheaded, Streamlined, Optimized and Delivered. Do not overstate ownership. Avoid repeating an identical 'using [technology stack]' tail on consecutive bullets; retain only supported details that add distinct information. Retain existing scale or production evidence. Never add a metric, production claim, tool, or scope merely to improve an audit.",
   "Useful terminology equivalences: " + wordingExamples + ". The phrasing examples are safe starting points. Extend them with relevant terms supported elsewhere in the resume.",
   "Use the exact supported JD term where natural. For example, if the source project says services were separated by business function and its stack lists microservices, use 'microservice architecture' while preserving the exact work done.",
   "Put contact details only in contactInfo. In summary, quote and rewrite the professional prose only. Exclude name, phone, email, location and social links.",
@@ -401,6 +401,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
 
   function review(id: string, edit: Rewrite, source: SourceRange, entryContext = "", preserve = false): TailoredBullet | undefined {
     if (id !== "summary") edit = { ...edit, rewritten: stripSkillsFooter(edit.rewritten) || edit.original };
+    edit = { ...edit, rewritten: normalizeResumeArtifacts(edit.rewritten) };
     if (input.mode === "general" && id !== "summary" &&
         !generalBulletEdit(edit.original, edit.rewritten, entryContext, evidence.skills)) {
       edit = { ...edit, rewritten: edit.original };
@@ -559,8 +560,8 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     jobEntries.push({ heading, job: { heading: { chunkId: chunk.id, original }, role: parts[0], company: parts.slice(1).join(" | "), duration: "", bullets: [] } });
   }
   const experience = jobEntries.sort((a, b) => position(a.heading, b.heading)).flatMap(({ heading, job }, index) => {
-    const role = sourceValue(job.heading.original, job.role);
-    const company = sourceValue(job.heading.original, job.company);
+    const role = normalizeResumeArtifacts(sourceValue(job.heading.original, job.role));
+    const company = normalizeResumeArtifacts(sourceValue(job.heading.original, job.company));
     const date = roleDateRange.exec(job.heading.original.replace(/\n/g, " "))?.[0];
     const headingChunk = chunks.get(heading.chunkId);
     const adjacent = input.chunks[(order.get(heading.chunkId) ?? -1) + 1];
@@ -576,7 +577,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   const projectEntries = proposal.projects.flatMap((project) => {
     const heading = locate(chunks, project.heading, true);
     if (!heading || !inSections(heading, projectSections)) return [];
-    const name = sourceValue(project.heading.original, cleanProjectTitle(project.name));
+    const name = normalizeResumeArtifacts(sourceValue(project.heading.original, cleanProjectTitle(project.name)));
     if (!name) return [];
     return [{ heading, name, project }];
   });
@@ -594,7 +595,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     const id = "project-" + (index + 1);
     const bullets = entryBullets(project, heading, id, projectSections);
     const projectText = [project.heading.original, ...bullets.map(({ original }) => original)].join("\n");
-    const techStack = project.techStack.filter((tool) => sourceValue(projectText, tool));
+    const techStack = project.techStack.filter((tool) => sourceValue(projectText, tool)).map(normalizeResumeArtifacts);
     const next = allHeadings.find((candidate) => position(candidate, heading) > 0 &&
       (candidate.chunkId !== heading.chunkId || candidate.start >= heading.end));
     const source = input.chunks.filter((chunk) => projectSections.includes(chunk.section) &&
@@ -606,7 +607,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     const links = distinctUrls(source).filter((url) => !bulletUrls.has(url));
     const sourceStack = source.split("\n").flatMap((line) => {
       const tools = line.match(/^(?:tech(?:nology)? stack|technologies(?: used)?|tools used)\s*:\s*(.+)$/i)?.[1];
-      return tools ? tools.split(/[,;|]/).map((tool) => tool.trim()).filter(Boolean) : [];
+      return tools ? tools.split(/[,;|]/).map((tool) => normalizeResumeArtifacts(tool.trim())).filter(Boolean) : [];
     });
     return { id, name: stripUrls(name), techStack: [...new Set([...sourceStack, ...techStack])], links, bullets };
   });
@@ -640,9 +641,9 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   const verifiedBullets = [...experience, ...projects].flatMap(({ bullets }) => bullets);
   const skillEvidence: TailoredResumeResult["skills"]["evidence"] = [];
   for (const suggestion of proposal.suggestedSkills) {
-    const label = suggestion.keyword.trim().replace(/\s+/g, " ");
+    const label = normalizeResumeArtifacts(suggestion.keyword.trim().replace(/\s+/g, " "));
     if (!isSkillLabel(label) || !jdSkills.some((term) => supportedTerm(term, label))) continue;
-    const keyword = jdSkills.find((term) => comparisonText(term) === comparisonText(label)) ?? label;
+    const keyword = normalizeResumeArtifacts(jdSkills.find((term) => comparisonText(term) === comparisonText(label)) ?? label);
     const source = locate(chunks, suggestion);
     if (!source || skillEvidence.some((item) => comparisonText(item.keyword) === comparisonText(keyword)) ||
         existingSkills.some((skill) => supportedTerm(skill, keyword))) continue;
@@ -678,6 +679,35 @@ function applySuggestions(chunks: ResumeChunk[], items: TailoredText[], skills: 
   return projected;
 }
 
+function openingActionVerb(text: string) {
+  return resumeActionStart.test(text) ? text.match(/^\p{L}+/u)?.[0].toLowerCase() ?? "" : "";
+}
+
+function techStackTail(text: string) {
+  return text.match(/\busing\s+([\p{L}\p{N}+#./-]+(?:\s*[,/]\s*[\p{L}\p{N}+#./-]+)+)\s*[.!?]?$/iu)?.[1]
+    ?.replace(/\s+/g, " ").toLowerCase() ?? "";
+}
+
+function repeatedTechStackTails(bullets: readonly TailoredText[]) {
+  const repeated = new Map<string, string>();
+  let previousTail = "";
+  for (const item of bullets) {
+    const tail = techStackTail(item.rewritten);
+    if (tail && tail === previousTail) repeated.set(item.id, tail);
+    previousTail = tail;
+  }
+  return repeated;
+}
+
+function hasBulletHygieneIssues(bullets: readonly TailoredText[]) {
+  const counts = new Map<string, number>();
+  for (const item of bullets) {
+    const verb = openingActionVerb(item.rewritten);
+    if (verb) counts.set(verb, (counts.get(verb) ?? 0) + 1);
+  }
+  return [...counts.values()].some((count) => count > 2) || repeatedTechStackTails(bullets).size > 0;
+}
+
 async function deepenBullets(
   client: GoogleGenAI, input: TailorRequest, bullets: TailoredBullet[], contexts: Map<string, string>,
   protectedText: string[], jdTerms: string[], contextGaps: string[], evidence: ReturnType<typeof resumeEvidence>, signal: AbortSignal,
@@ -685,11 +715,17 @@ async function deepenBullets(
   const general = input.mode === "general";
   const substantial = (item: TailoredText) => substantiveBullet(item.original, item.rewritten) || (!general && item.keywordsAdded.length > 0);
   const target = Math.ceil(bullets.length * (general ? 0.7 : 0.6));
-  const opener = (text: string) => text.match(/^\p{L}+/u)?.[0].toLowerCase() ?? "";
+  const opener = openingActionVerb;
+  const stackTail = techStackTail;
   const counts = new Map<string, number>();
-  for (const item of bullets) counts.set(opener(item.rewritten), (counts.get(opener(item.rewritten)) ?? 0) + 1);
+  for (const item of bullets) {
+    const verb = opener(item.rewritten);
+    if (verb) counts.set(verb, (counts.get(verb) ?? 0) + 1);
+  }
+  const repeatedTails = repeatedTechStackTails(bullets);
   const needsDepth = bullets.filter(substantial).length < target;
-  const candidates = bullets.filter((item) => contextGaps.length || (!general && (counts.get(opener(item.rewritten)) ?? 0) >= 4) ||
+  const candidates = bullets.filter((item) => contextGaps.length || (counts.get(opener(item.rewritten)) ?? 0) >= 3 ||
+    repeatedTails.has(item.id) ||
     (needsDepth && !substantial(item))).slice(0, 48);
   if (!candidates.length) return;
   const selected = new Map(candidates.map((item) => [item.id, item]));
@@ -702,7 +738,8 @@ async function deepenBullets(
       jdSummary: input.jdSummary,
       supportedJobTerms: evidence.terms,
       skillsLackingContext: contextGaps,
-      repeatedOpeningVerbs: [...counts].filter(([verb, count]) => verb && count >= 4).map(([verb]) => verb),
+      repeatedOpeningVerbs: [...counts].filter(([verb, count]) => verb && count >= 3).map(([verb]) => verb),
+      repeatedTechStackTails: [...repeatedTails].map(([id, tail]) => ({ id, tail })),
       resume: input.chunks,
     }),
     config: {
@@ -721,7 +758,7 @@ async function deepenBullets(
     const item = selected.get(id);
     if (!item) continue;
     selected.delete(id);
-    const candidate = stripSkillsFooter(rewritten);
+    const candidate = normalizeResumeArtifacts(stripSkillsFooter(rewritten));
     const entryContext = contexts.get(id) ?? "";
     if (!substantiveChange(item.original, candidate) || !substantiveChange(item.rewritten, candidate) ||
         (general && !generalBulletEdit(item.original, candidate, entryContext, evidence.skills)) ||
@@ -734,15 +771,20 @@ async function deepenBullets(
   for (const { item, candidate } of pending) {
     const decision = decisions.get(item.id);
     if (!decision?.supported || !decision.addedTechnologies.every(evidence.supports)) continue;
-    const edit = tailorWording(item.original, candidate, jdTerms, protectedText, true);
+    const rawEdit = tailorWording(item.original, candidate, jdTerms, protectedText, true);
+    const edit = { ...rawEdit, rewritten: normalizeResumeArtifacts(rawEdit.rewritten) };
     const previous = opener(item.rewritten);
     const next = opener(edit.rewritten);
-    const varies = previous !== next && (counts.get(previous) ?? 0) >= 4 && (counts.get(next) ?? 0) < 3;
-    if ((substantial({ ...item, ...edit }) || (!general && varies)) && substantiveChange(item.original, edit.rewritten)) {
+    const varies = previous !== next && (counts.get(previous) ?? 0) >= 3 && (counts.get(next) ?? 0) < 2;
+    const removesRepeatedTail = repeatedTails.has(item.id) && stackTail(edit.rewritten) !== repeatedTails.get(item.id);
+    const exceedsVerbLimit = next && (next === previous ? (counts.get(next) ?? 0) > 2 : (counts.get(next) ?? 0) >= 2);
+    const leavesRepeatedVerb = previous && (counts.get(previous) ?? 0) >= 3 && (!next || next === previous);
+    if (exceedsVerbLimit || leavesRepeatedVerb) continue;
+    if ((substantial({ ...item, ...edit }) || varies || removesRepeatedTail) && substantiveChange(item.original, edit.rewritten)) {
       const { rewritten, reason, keywordsAdded } = edit;
       Object.assign(item, { rewritten, reason, keywordsAdded, confidence: "high" });
-      counts.set(previous, (counts.get(previous) ?? 1) - 1);
-      counts.set(next, (counts.get(next) ?? 0) + 1);
+      if (previous) counts.set(previous, (counts.get(previous) ?? 1) - 1);
+      if (next) counts.set(next, (counts.get(next) ?? 0) + 1);
     }
   }
 }
@@ -810,10 +852,11 @@ export function createTailorService(apiKey: string | undefined) {
         const bullets = [...resume.experience, ...resume.projects].flatMap((entry) => entry.bullets);
         const general = input.mode === "general";
         const refinementSignal = AbortSignal.any([signal, AbortSignal.timeout(general ? 35_000 : 18_000)]);
-        const passes = general ? 2 : 1;
+        const passes = 2;
         for (let pass = 0; pass < passes; pass++) {
           await deepenBullets(client, input, bullets, contexts, protectedText, jdTerms, contextGaps, evidence, refinementSignal);
-          if (general && bullets.filter((item) => substantiveBullet(item.original, item.rewritten)).length >= Math.ceil(bullets.length * .7)) break;
+          if (!hasBulletHygieneIssues(bullets) &&
+              (!general || bullets.filter((item) => substantiveBullet(item.original, item.rewritten)).length >= Math.ceil(bullets.length * .7))) break;
         }
       } catch (error) {
         signal.throwIfAborted();
@@ -821,6 +864,7 @@ export function createTailorService(apiKey: string | undefined) {
           reason: error instanceof Error ? error.name : "Unknown error" });
       }
       if (contextGaps.length) completeSummaryCoverage(resume.summary, contextGaps, applySuggestions(input.chunks, items, []), input);
+      resume.summary.rewritten = normalizeResumeArtifacts(resume.summary.rewritten);
       console.info("[tailor] Gemini response grounded", {
         scanId: input.scanId, passages: items.length, modelChanges, contextualChanges,
         rejectedChanges: rejectedChanges - contextualChanges,
