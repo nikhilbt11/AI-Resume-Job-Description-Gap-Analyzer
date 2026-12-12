@@ -4,6 +4,12 @@ import { useState, type ChangeEvent, type CSSProperties, type FormEvent, type Ke
 import type { FinalResumePayload } from "../../shared/resume-export.js";
 import { a4, cleanBullet, cleanExtra, densities, extras, fonts, profileKind, resumeStyle, sectionLabels, visibleSections } from "../../backend/src/services/resume-layout";
 
+export type HighlightedResumeBullet = {
+  section: "experience" | "projects";
+  entryIndex: number;
+  bulletIndex: number;
+};
+
 export function replaceAt<T>(items: T[], index: number, value: T) {
   return items.map((item, position) => position === index ? value : item);
 }
@@ -70,14 +76,15 @@ function ListActions({ label, index, length, onMove, onDelete }: {
   </span>;
 }
 
-function TextEntries({ items, itemLabel, action, bullets = false, onChange }: {
+function TextEntries({ items, itemLabel, action, bullets = false, highlightedIndex, onChange }: {
   items: string[]; itemLabel: string; action: string; bullets?: boolean; onChange: (items: string[]) => void;
+  highlightedIndex?: number;
 }) {
   return <>
     <ul className={bullets ? "paper-bullets" : "paper-entries"}>
       {items.map((value, index) => {
         const label = itemLabel + " " + (index + 1);
-        return <li key={index}>
+        return <li key={index} data-weave-highlighted={highlightedIndex === index || undefined}>
           <Inline label={label} value={bullets ? cleanBullet(value) : value} multiline
             limit={10_000} onChange={(text) => onChange(replaceAt(items, index, text))} />
           <ListActions label={label} index={index} length={items.length}
@@ -202,8 +209,9 @@ function PaperSkills({ skills, onChange }: { skills: FinalResumePayload["skills"
   </>;
 }
 
-function PaperExperience({ items, onChange }: {
+function PaperExperience({ items, highlightedBullet, onChange }: {
   items: FinalResumePayload["experience"]; onChange: (items: FinalResumePayload["experience"]) => void;
+  highlightedBullet?: HighlightedResumeBullet;
 }) {
   return <>
     {items.map((job, index) => {
@@ -217,6 +225,8 @@ function PaperExperience({ items, onChange }: {
         </div>
         <p className="resume-detail"><Inline label={label + " duration"} value={job.duration} onChange={(duration) => update({ duration })} /></p>
         <TextEntries items={job.bullets} itemLabel={label + " bullet"} action="+ Add Bullet" bullets
+          highlightedIndex={highlightedBullet?.section === "experience" && highlightedBullet.entryIndex === index
+            ? highlightedBullet.bulletIndex : undefined}
           onChange={(bullets) => update({ bullets })} />
       </div>;
     })}
@@ -225,8 +235,9 @@ function PaperExperience({ items, onChange }: {
   </>;
 }
 
-function PaperProjects({ items, onChange }: {
+function PaperProjects({ items, highlightedBullet, onChange }: {
   items: FinalResumePayload["projects"]; onChange: (items: FinalResumePayload["projects"]) => void;
+  highlightedBullet?: HighlightedResumeBullet;
 }) {
   return <>
     {items.map((project, index) => {
@@ -245,7 +256,10 @@ function PaperProjects({ items, onChange }: {
         <p className="resume-detail"><strong>Links: </strong><Inline label={label + " links"}
           value={project.links?.join(" | ") ?? ""} limit={10_000}
           onChange={(text) => update({ links: text.split("|").map((link) => link.trim()).filter(Boolean) })} /></p>
-        <TextEntries items={project.bullets} itemLabel={label + " bullet"} action="+ Add Bullet" bullets onChange={(bullets) => update({ bullets })} />
+        <TextEntries items={project.bullets} itemLabel={label + " bullet"} action="+ Add Bullet" bullets
+          highlightedIndex={highlightedBullet?.section === "projects" && highlightedBullet.entryIndex === index
+            ? highlightedBullet.bulletIndex : undefined}
+          onChange={(bullets) => update({ bullets })} />
       </div>;
     })}
     <button type="button" className="paper-add" disabled={items.length >= 120}
@@ -253,7 +267,11 @@ function PaperProjects({ items, onChange }: {
   </>;
 }
 
-export function ResumePaperEditor({ resume, onChange }: { resume: FinalResumePayload; onChange: (next: FinalResumePayload) => void }) {
+export function ResumePaperEditor({ resume, onChange, highlightedBullet }: {
+  resume: FinalResumePayload;
+  onChange: (next: FinalResumePayload) => void;
+  highlightedBullet?: HighlightedResumeBullet;
+}) {
   const style = resumeStyle(resume.styleConfig);
   const density = densities[style.fontSize];
   const custom = {
@@ -275,8 +293,10 @@ export function ResumePaperEditor({ resume, onChange }: { resume: FinalResumePay
           {id === "summary" && <p><Inline label="Summary" value={resume.summary} multiline limit={40_000}
             onChange={(summary) => onChange({ ...resume, summary })} /></p>}
           {id === "skills" && <PaperSkills skills={resume.skills} onChange={(skills) => onChange({ ...resume, skills })} />}
-          {id === "experience" && <PaperExperience items={resume.experience} onChange={(experience) => onChange({ ...resume, experience })} />}
-          {id === "projects" && <PaperProjects items={resume.projects} onChange={(projects) => onChange({ ...resume, projects })} />}
+          {id === "experience" && <PaperExperience items={resume.experience} highlightedBullet={highlightedBullet}
+            onChange={(experience) => onChange({ ...resume, experience })} />}
+          {id === "projects" && <PaperProjects items={resume.projects} highlightedBullet={highlightedBullet}
+            onChange={(projects) => onChange({ ...resume, projects })} />}
           {(id === "education" || id === "certifications") && <TextEntries itemLabel={sectionLabels[id] + " entry"} action="+ Add Entry"
             items={resume[id] ?? []} onChange={(entries) => onChange({ ...resume, [id]: entries })} />}
           {id === "extras" && extras.map(([key, label]) => <div key={key}>

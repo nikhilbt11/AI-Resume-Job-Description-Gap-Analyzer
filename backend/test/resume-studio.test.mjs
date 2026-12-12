@@ -18,9 +18,12 @@ const draft = {
     links: ["https://github.com/example", "https://www.linkedin.com/in/example/"],
   },
   summary: "Summary belongs above relevant work.",
-  skills: [{ category: "Frontend", items: ["TypeScript", "React"] }],
+  skills: [
+    { category: "Frontend", items: ["TypeScript", "React", "UI Components"] },
+    { category: "Testing & QA", items: ["Automated Testing", "Accessibility Testing"] },
+  ],
   experience: [{ role: "Engineer", company: "Studio Example", duration: "Jan 2022 – Present",
-    bullets: ["Built accessible reporting interfaces.", "Improved performance of the dashboard."] }],
+    bullets: ["Built accessible reporting interfaces, including Responsive Layouts.", "Improved performance of the dashboard."] }],
   projects: [{ name: "Studio", duration: "Mar 2024", techStack: ["TypeScript"], bullets: ["Déployé an editable portfolio."] }],
   certifications: ["Should be hidden"],
   education: ["Example University"],
@@ -45,6 +48,10 @@ test("studio exports preserve edited content, section ordering, visibility, styl
         at = next;
       }
       assert.doesNotMatch(document, /Should be hidden|CERTIFICATIONS|English,/);
+      assert.match(document, /Automated Testing/);
+      assert.match(document, /Accessibility Testing/);
+      assert.match(document, /UI Components/);
+      assert.match(document, /Built accessible reporting interfaces, including Responsive Layouts/);
       assert.match(document, /Mar 2024/);
       assert.match(document, /Déployé/);
       assert.ok(document.indexOf("Built accessible") < document.indexOf("Improved performance"));
