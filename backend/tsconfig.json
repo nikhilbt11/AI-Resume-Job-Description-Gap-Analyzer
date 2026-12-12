@@ -4,6 +4,7 @@
     "module": "Node16",
     "strict": true,
     "esModuleInterop": true,
+    "rewriteRelativeImportExtensions": true,
     "rootDir": "src",
     "outDir": "dist",
     "forceConsistentCasingInFileNames": true,

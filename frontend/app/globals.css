@@ -824,3 +824,37 @@ a.keyword-pill:hover { text-decoration: underline; }
   .credit-pack-list, .footer-columns { grid-template-columns: minmax(0, 1fr); }
   .credit-pack:not([data-popular="true"]) .pricing-badge { display: none; }
 }
+.scan-mode {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .25rem;
+  margin-bottom: 1rem;
+  padding: .25rem;
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  background: var(--surface-soft, #f1f3f8);
+}
+
+.scan-mode button {
+  min-height: 2.75rem;
+  padding: .4rem .45rem;
+  border-radius: .55rem;
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 650;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.scan-mode button[aria-pressed="true"] {
+  background: #4338a1;
+  color: white;
+}
+
+.scan-mode button:disabled { cursor: default; }
+
+.audit-pillar .impact-tip {
+  margin-top: .6rem;
+  border-inline-start: 2px solid var(--accent);
+  padding-inline-start: .65rem;
+}

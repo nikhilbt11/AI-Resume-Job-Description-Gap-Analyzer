@@ -5,6 +5,8 @@ import type { ResumeChunk } from "./parser.service.js";
 import { equivalentRequirement, requirementPassages } from "./requirement-match.js";
 
 import { computeAtsAudit, workSection } from "./ats-audit.js";
+import type { ScanMode } from "../../contracts/tailor.js";
+import { computeGeneralAudit, generalBenchmark } from "./general-ats.js";
 export { computeAtsAudit } from "./ats-audit.js";
 
 type JdRequirements = {
@@ -189,9 +191,17 @@ export function createRagAnalyzer(apiKey: string | undefined) {
     chunks: ResumeChunk[],
     onScoring: () => void,
     signal: AbortSignal,
+    mode: ScanMode = "job_match",
   ): Promise<GapAnalysis> {
-    const client = requireGemini(configuredClient);
     signal.throwIfAborted();
+    if (mode === "general") {
+      const benchmark = generalBenchmark(chunks);
+      onScoring();
+      const baselineAudit = computeGeneralAudit(chunks, benchmark.jdSummary);
+      return { ...benchmark, baselineAudit, baselineScore: baselineAudit.totalScore,
+        matchedKeywords: baselineAudit.matchedKeywords, missingKeywords: baselineAudit.missingKeywords };
+    }
+    const client = requireGemini(configuredClient);
 
     try {
       const extraction = await client.models.generateContent({

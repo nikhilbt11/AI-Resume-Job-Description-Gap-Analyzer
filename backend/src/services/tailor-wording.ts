@@ -1,4 +1,5 @@
 import { comparisonText, keywordPattern } from "./rag.service.js";
+import { substantiveChange } from "./resume-hygiene.js";
 
 type WordingGroup = { variants: string[]; preferred?: string; weak?: string[]; terminology?: true };
 
@@ -117,8 +118,7 @@ export function tailorWording(
 ) {
   const candidate = proposal.trim();
   const modelVerified = audited || retainsFacts(original, candidate, protectedText);
-  const comparable = (text: string) => comparisonText(text).replace(/\.$/, "");
-  let rewritten = modelVerified && comparable(candidate) !== comparable(original) ? candidate : original;
+  let rewritten = modelVerified && substantiveChange(original, candidate) ? candidate : original;
 
   for (const { variants, preferred, weak, terminology } of wording) {
     const target = terminology && jdTerms.find((term) =>
@@ -133,6 +133,7 @@ export function tailorWording(
     }
   }
 
+  if (!substantiveChange(original, rewritten)) rewritten = original;
   const addedTerms = jdTerms.filter((keyword) =>
     keywordPattern(keyword).test(comparisonText(rewritten)) && !keywordPattern(keyword).test(comparisonText(original)));
   const substitutions = wording.flatMap(({ variants }) => {

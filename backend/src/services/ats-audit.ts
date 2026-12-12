@@ -138,7 +138,7 @@ export function computeAtsAudit(resume: AuditResume, jd: AuditJob): AtsAudit {
     ? pct(resume.responsibilitySimilarities.slice(0, jd.keyResponsibilities.length)
       .reduce((sum, value) => sum + Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)), 0), jd.keyResponsibilities.length)
     : 100;
-  const pillar = (id: AtsPillar["id"], label: string, score: number, detail: string): AtsPillar =>
+  const pillar = (id: keyof typeof weight, label: string, score: number, detail: string): AtsPillar =>
     ({ id, label, weight: weight[id], score: Math.round(score), detail });
   const pillars = [
     pillar("hardSkills", "Hard Skills", hardWeight ? pct(hardCredit, hardWeight) : 100,

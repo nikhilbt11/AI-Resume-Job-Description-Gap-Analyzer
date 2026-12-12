@@ -1,6 +1,8 @@
 import { createRequire } from "node:module";
 import { BorderStyle, Document, ExternalHyperlink, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import PDFDocument from "pdfkit";
+import { cleanResumeLine, normalizeRoleDates, urlParts } from "./resume-hygiene.js";
+import { cleanProjectTitle } from "./parser.service.js";
 import type { FinalResumePayload, ResumeFontFamily } from "../../contracts/resume-export.js";
 import type { ResumeChunk } from "../../contracts/tailor.js";
 import { a4, cleanBullet, cleanExtra, contactParts, densities, extras, resumeStyle, sectionLabels, visibleSections, type ContactPart } from "./resume-layout.js";
@@ -32,7 +34,7 @@ function documentLines(resume: FinalResumePayload): ResumeLine[] {
   const lines: ResumeLine[] = [];
   let section = "Resume";
   function add(kind: LineKind, text: string, label?: string) {
-    const content = kind === "bullet" ? cleanBullet(text) : text.trim();
+    const content = kind === "bullet" ? cleanBullet(text) : text.split(/\r?\n/).map(cleanResumeLine).filter(Boolean).join("\n");
     if (content) lines.push({ kind, text: content, section, label });
   }
   function start(label: string) {
@@ -66,19 +68,20 @@ function documentLines(resume: FinalResumePayload): ResumeLine[] {
         start(label);
         for (const { role, company, duration, bullets } of jobs) {
           add("title", [role.trim(), company.trim()].filter(Boolean).join(" | "));
-          add("detail", duration);
+          add("detail", normalizeRoleDates(duration));
           bullets.forEach((bullet) => add("bullet", bullet));
         }
         break;
       }
       case "projects": {
-        const projects = resume.projects.filter(({ name, duration, techStack, bullets }) =>
-          [name, duration ?? "", ...techStack].some((value) => value.trim()) || bullets.some(cleanBullet));
+        const projects = resume.projects.filter(({ name, duration, techStack, links, bullets }) =>
+          [name, duration ?? "", ...techStack, ...(links ?? [])].some((value) => value.trim()) || bullets.some(cleanBullet));
         if (!projects.length) break;
         start(label);
-        for (const { name, duration, techStack, bullets } of projects) {
-          add("title", name);
+        for (const { name, duration, techStack, links, bullets } of projects) {
+          add("title", cleanProjectTitle(name));
           add("detail", duration ?? "");
+          links?.forEach((link) => add("detail", link));
           add("detail", techStack.map((item) => item.trim()).filter(Boolean).join(", "), "Tech Stack:");
           bullets.forEach((bullet) => add("bullet", bullet));
         }
@@ -88,7 +91,7 @@ function documentLines(resume: FinalResumePayload): ResumeLine[] {
       case "education":
         if (!resume[id]?.some((value) => value.trim())) break;
         start(label);
-        resume[id]?.forEach((entry) => add("text", entry));
+        resume[id]?.forEach((entry) => add("text", id === "education" ? normalizeRoleDates(entry) : entry));
         break;
       case "extras":
         for (const [key, heading] of extras) {
@@ -135,6 +138,16 @@ export function generateDocxBuffer(resume: FinalResumePayload): Promise<Buffer> 
     const run = (value: string, options: { bold?: boolean; break?: number } = {}) => new TextRun({
       text: value, font: style.fontFamily, size: Math.round(fontSize(kind) * 2), color: color(kind).slice(1), ...options,
     });
+    const render = (part: ContactPart) => part.url
+      ? new ExternalHyperlink({ link: part.url, children: [run(part.text, { bold: isBold(kind) })] })
+      : run(part.text, { bold: isBold(kind) });
+    const children = parts ? parts.flatMap((part, index) => index ? [run(" | "), render(part)] : [render(part)])
+      : text.split(/\r?\n/).flatMap((line, index) => [
+        ...(index > 0 ? [run("", { break: 1 })] : []),
+        ...(index === 0 && kind === "bullet" ? [run("• ")] : []),
+        ...(index === 0 && label ? [run(label + " ", { bold: true })] : []),
+        ...urlParts(line).map(render),
+      ]);
     return new Paragraph({
       heading: kind === "heading" ? HeadingLevel.HEADING_1 : undefined,
       keepNext: kind === "name" || kind === "title" || kind === "heading" || kind === "detail",
@@ -142,11 +155,7 @@ export function generateDocxBuffer(resume: FinalResumePayload): Promise<Buffer> 
       indent: kind === "bullet" ? { left: 260, hanging: 175 } : undefined,
       border: kind === "heading" ? { bottom: { color: style.accentColor.slice(1), size: 4, space: 2, style: BorderStyle.SINGLE } } : undefined,
       spacing: { before: twips(spacingBefore[kind] * density.space), after: twips(spacingAfter[kind] * density.space), line: Math.round(240 * density.leading) },
-      children: parts ? parts.flatMap((part, index) => {
-        const value = part.url ? new ExternalHyperlink({ link: part.url, children: [run(part.text)] }) : run(part.text);
-        return index ? [run(" | "), value] : [value];
-      }) : label ? [run(label + " ", { bold: true }), run(text)] : text.split(/\r?\n/).map((line, index) =>
-        run(index === 0 && kind === "bullet" ? "• " + line : line, { break: index > 0 ? 1 : undefined, bold: isBold(kind) })),
+      children,
     });
   });
   const margin = twips(a4.margin);
@@ -178,7 +187,18 @@ function renderPdf(pdf: PDFKit.PDFDocument, resume: FinalResumePayload) {
         pdf.page.height - margin && pdf.y > margin) pdf.addPage();
     pdf.y += before;
 
-    if (kind === "bullet") {
+    const tokens: ContactPart[] = parts ? parts.flatMap((part, index) => index ? [{ text: " | " }, part] : [part]) : urlParts(text);
+    if (tokens.some(({ url }) => url)) {
+      const hanging = kind === "bullet" ? pdf.widthOfString("• ") : 0;
+      const startX = margin + (hanging ? 2 + hanging : 0);
+      const prefix = hanging ? "• " : label ? label + " " : "";
+      const runs: ContactPart[] = prefix ? [{ text: prefix }, ...tokens] : tokens;
+      runs.forEach(({ text: part, url }, index) => {
+        const options = { width: width - (startX - margin), continued: index < runs.length - 1, link: url ?? null, lineGap };
+        if (index) pdf.text(part, options);
+        else pdf.text(part, startX, pdf.y, { ...options, indent: -hanging });
+      });
+    } else if (kind === "bullet") {
       const hanging = pdf.widthOfString("• ");
       pdf.text("• " + text, margin + 2 + hanging, pdf.y, { width: width - 2 - hanging, indent: -hanging, lineGap });
     } else if (label) {

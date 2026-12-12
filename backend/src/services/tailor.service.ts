@@ -2,6 +2,9 @@ import { ApiError, Type, type GoogleGenAI, type Schema } from "@google/genai";
 import type {
   AtsAudit, ResumeChunk, SourceRange, TailoredBullet, TailoredResumeResult, TailoredText, TailorRequest,
 } from "../../contracts/tailor.js";
+import { computeGeneralAudit, engineeringEvidence } from "./general-ats.js";
+import { resumeDocumentChunks } from "./export.service.js";
+import { cleanResumeLine, distinctUrls, normalizeRoleDates, organizeFlatSkills, originalSkillGroups, roleDateRange, resumeUrls, substantiveChange } from "./resume-hygiene.js";
 import { HttpError } from "../api.js";
 import {
   cleanProjectTitle, contactEmail, durationBadge, githubLabel, headerExperience, isContactRow, linkedinLabel,
@@ -88,6 +91,12 @@ const systemInstruction = [
   "For a project name, provide the title only. Keep any duration or repeated heading text in the exact heading quote only.",
   "Include unchanged bullets in the structured experience and projects. Do not repeat spans across overlapping chunks.",
 ].join(" ");
+const generalInstruction = " ATS Readiness & Generator has no job description. Substantively improve at least 70% of work and project bullets when source evidence supports it. Begin every rewritten bullet with a strong, accurate action verb. Name the specific technology or system built, then explicitly state its verified engineering purpose, architectural contribution, or outcome. Express purpose with an active clause such as 'to monitor platform operations' when the original supports it. Use varied verbs and put evidence near the action. Integrate an existing skill only when the same role or project connects that skill to the work described. Retain every source fact and measure, and preserve distinctions between purpose and measured outcomes, contributing and leading, and familiarity and use. Do not invent technologies, scope, metrics, or projects. Punctuation, case, spacing and verb-only changes do not count as improvements. If no credible rewrite is possible, keep the original. Refine the summary for concise executive clarity.";
+
+function substantiveBullet(original: string, candidate: string) {
+  return substantiveChange(original, candidate) &&
+    substantiveChange(original.replace(/^\S+\s+/u, ""), candidate.replace(/^\S+\s+/u, ""));
+}
 
 function locate(chunks: Map<string, ResumeChunk>, quote: Quote, heading = false): SourceRange | null {
   const content = chunks.get(quote.chunkId)?.content;
@@ -131,17 +140,26 @@ function jobTerms(input: TailorRequest) {
 const uncertainSkill = /\b(?:not|no|never|without|lack(?:ed|ing)?|learning|planned|proposed|considered|evaluat(?:ed|ing)|instead|alternativ(?:e|es)|exposure|want(?:ed)?|interested)\b/i;
 
 function resumeEvidence(input: TailorRequest) {
+  const skills = originalSkillGroups(input.chunks).flatMap(({ items }) => items);
   const passages = input.chunks.flatMap(({ id, section, content }) => content
     .split(/\n|(?<=[.!?])\s+(?=\p{Lu})/u)
     .filter((quote) => quote.trim() && !uncertainSkill.test(quote))
     .map((quote) => ({ chunkId: id, section, quote })));
   return {
+    skills,
     supports: (keyword: string) => Boolean(keyword.trim()) && passages.some(({ quote }) => supportedTerm(quote, keyword)),
     terms: jobTerms(input).flatMap((keyword) => {
       const evidence = passages.find(({ quote }) => supportedTerm(quote, keyword));
       return evidence ? [{ keyword, ...evidence }] : [];
     }),
   };
+}
+
+function generalBulletEdit(original: string, candidate: string, context: string, skills: string[]) {
+  if (!substantiveBullet(original, candidate)) return false;
+  const mentioned = skills.filter((skill) => supportedTerm(candidate, skill));
+  return engineeringEvidence(candidate, mentioned.length > 0).structured &&
+    mentioned.every((skill) => supportedTerm(original, skill) || supportedTerm(context, skill));
 }
 
 function inventsMustHave(candidate: string, input: TailorRequest, evidence: ReturnType<typeof resumeEvidence>) {
@@ -238,29 +256,31 @@ function completeSummaryCoverage(
 }
 
 function groundedContact(contactText: string, proposed: TailoredResumeResult["contactInfo"]) {
-  const row = contactText.split("\n").find(isContactRow) ?? "";
+  const lines = contactText.split("\n").map(cleanResumeLine);
+  const row = lines.find(isContactRow) ?? "";
   const parts = row.split("|").map((part) => part.trim());
   const emailIndex = parts.findIndex((part) => contactEmail.test(part));
   const location = emailIndex >= 0 ? parts[emailIndex + 1] : undefined;
-  const urls = parts.filter((part) => /^(?:https?:\/\/|www\.)[^\s]+$/iu.test(part));
-  const links = [...new Set([...proposed.links.filter((link) => sourceValue(contactText, link)), ...urls])];
+  const urls = distinctUrls(lines.join("\n"));
+  const links = [...urls, ...proposed.links.filter((link) => !resumeUrls(link).length && sourceValue(contactText, link))];
   for (const [label, pattern, host] of [
     ["LinkedIn", linkedinLabel, "linkedin.com"], ["GitHub", githubLabel, "github.com"],
   ] as const) {
     const matching = links.filter((link) => pattern.test(link) ||
       URL.parse(link)?.hostname.replace(/^www\./, "") === host);
-    const destination = matching.find((link) => /^https?:\/\//i.test(link));
+    const destination = matching.find((link) => resumeUrls(link).length);
     if (!matching.length && !pattern.test(row)) continue;
     for (const match of matching) links.splice(links.indexOf(match), 1);
     links.push(destination ?? label);
   }
   return {
     name: sourceValue(contactText, proposed.name),
-    email: row.match(contactEmail)?.[0] ?? sourceValue(contactText, proposed.email),
+    email: row.match(contactEmail)?.[0] ?? lines.find((line) => contactEmail.test(line))?.match(contactEmail)?.[0] ??
+      sourceValue(contactText, proposed.email),
     phone: parts.find((part) => /^\+?[\d ().-]+$/.test(part) && /^\d{9,15}$/.test(part.replace(/\D/g, ""))) ??
       sourceValue(contactText, proposed.phone),
     location: location && !headerExperience.test(location) && !linkedinLabel.test(location) && !githubLabel.test(location) &&
-      !/(?:https?:\/\/|www\.|@)/i.test(location) ? location : sourceValue(contactText, proposed.location),
+      !resumeUrls(location).length && !/@/.test(location) ? location : sourceValue(contactText, proposed.location),
     links,
   };
 }
@@ -367,6 +387,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
       ? [role, company, duration].map((value) => sourceValue(heading.original, value)) : []),
     ...proposal.projects.flatMap(({ heading, name }) => locate(chunks, heading, true)
       ? [sourceValue(heading.original, cleanProjectTitle(name))] : []),
+    ...distinctUrls(input.chunks.map(({ content }) => content).join("\n")),
   ].filter(Boolean))];
 
   const used: SourceRange[] = [];
@@ -380,6 +401,11 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
 
   function review(id: string, edit: Rewrite, source: SourceRange, entryContext = "", preserve = false): TailoredBullet | undefined {
     if (id !== "summary") edit = { ...edit, rewritten: stripSkillsFooter(edit.rewritten) || edit.original };
+    if (input.mode === "general" && id !== "summary" &&
+        !generalBulletEdit(edit.original, edit.rewritten, entryContext, evidence.skills)) {
+      edit = { ...edit, rewritten: edit.original };
+      preserve = true;
+    }
     if (used.some((range) => range.chunkId === source.chunkId && range.start < source.end && source.start < range.end)) {
       return undefined;
     }
@@ -388,7 +414,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
       ? { rewritten: edit.original, reason: "Preserved the original source bullet.", keywordsAdded: [], modelVerified: true }
       : tailorWording(edit.original, edit.rewritten, jdTerms, protectedText);
     const candidate = edit.rewritten.trim();
-    if (edit.rewritten.trim() !== edit.original) {
+    if (substantiveChange(edit.original, candidate)) {
       if (modelVerified) modelChanges++;
       else rejectedChanges++;
     }
@@ -396,7 +422,8 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
       id, original: edit.original, rewritten, source, reason, keywordsAdded,
       confidence: modelVerified || rewritten !== edit.original ? "high" : "medium",
     };
-    if (!modelVerified && preservesSourceFacts(edit.original, candidate, protectedText) && keepsJobTerms(edit.original, candidate, jdTerms) &&
+    if (!modelVerified && substantiveChange(edit.original, candidate) &&
+        preservesSourceFacts(edit.original, candidate, protectedText) && keepsJobTerms(edit.original, candidate, jdTerms) &&
         !inventsMustHave(candidate, input, evidence) &&
         !jdSkills.some((skill) => isSkillLabel(skill) && !skill.includes(" ") && keywordPattern(skill).test(comparisonText(candidate)) &&
           !keywordPattern(skill).test(comparisonText(edit.original)) && !evidence.supports(skill))) {
@@ -407,10 +434,13 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     return item;
   }
 
-  const summaryRange = locate(chunks, proposal.summary);
-  const summarySection = chunks.get(proposal.summary.chunkId)?.section;
-  const originalSummary = stripSummaryHeader(proposal.summary.original, contactInfo);
-  const rewrittenSummary = stripSummaryHeader(proposal.summary.rewritten, contactInfo).text;
+  const directSummary = input.chunks.find(({ section }) => section === "Summary");
+  const summaryQuote = locate(chunks, proposal.summary) || !directSummary ? proposal.summary
+    : { chunkId: directSummary.id, original: directSummary.content, rewritten: directSummary.content };
+  const summaryRange = locate(chunks, summaryQuote);
+  const summarySection = chunks.get(summaryQuote.chunkId)?.section;
+  const originalSummary = stripSummaryHeader(summaryQuote.original, contactInfo);
+  const rewrittenSummary = stripSummaryHeader(summaryQuote.rewritten, contactInfo).text;
   let summarySource = summaryRange && originalSummary.text && (summarySection === "Summary" || summarySection === "Resume")
     ? { ...summaryRange, start: summaryRange.start + originalSummary.offset,
       end: summaryRange.start + originalSummary.offset + originalSummary.text.length }
@@ -459,7 +489,8 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   allHeadings.sort(position);
 
   function entryBullets(proposed: Entry, heading: SourceRange, id: string, allowed: string[]) {
-    const nextHeading = allHeadings.find((range) => position(range, heading) > 0);
+    const nextHeading = allHeadings.find((range) => position(range, heading) > 0 &&
+      (range.chunkId !== heading.chunkId || range.start >= heading.end));
     const entryChunks = input.chunks
       .filter(({ id, section }) => allowed.includes(section) && (order.get(id) ?? 0) >= (order.get(heading.chunkId) ?? 0) &&
         (!nextHeading || (order.get(id) ?? 0) <= (order.get(nextHeading.chunkId) ?? 0)));
@@ -478,7 +509,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
       if (!full) continue;
       const key = full.range.chunkId + ":" + full.range.start + ":" + full.range.end;
       const current = bySource.get(key);
-      const verifiedChange = full.edit.rewritten.trim() !== full.edit.original &&
+      const verifiedChange = substantiveChange(full.edit.original, full.edit.rewritten) &&
         preservesSourceFacts(full.edit.original, full.edit.rewritten, protectedText);
       if (!current || (verifiedChange && !current.verifiedChange) ||
           (verifiedChange === current.verifiedChange && bullet.original.length > current.quoteLength)) {
@@ -513,12 +544,30 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     });
   }
 
-  const experience = proposal.experience.flatMap((job, index) => {
+  const jobEntries = proposal.experience.flatMap((job) => {
     const heading = locate(chunks, job.heading, true);
     if (!heading || !inSections(heading, workSections)) return [];
+    return [{ heading, job }];
+  });
+  for (const heading of allHeadings) {
+    const chunk = chunks.get(heading.chunkId);
+    if (!chunk?.section.endsWith("Experience") || jobEntries.some(({ heading: other }) =>
+      other.chunkId === heading.chunkId && other.start < heading.end && heading.start < other.end)) continue;
+    const original = chunk.content.slice(heading.start, heading.end);
+    const parts = original.replace(roleDateRange, "").replace(/\s*[|–—-]\s*$/, "").trim().split(/\s*\|\s*|\s+[-–—]\s+/);
+    if (!parts[0]) continue;
+    jobEntries.push({ heading, job: { heading: { chunkId: chunk.id, original }, role: parts[0], company: parts.slice(1).join(" | "), duration: "", bullets: [] } });
+  }
+  const experience = jobEntries.sort((a, b) => position(a.heading, b.heading)).flatMap(({ heading, job }, index) => {
     const role = sourceValue(job.heading.original, job.role);
     const company = sourceValue(job.heading.original, job.company);
-    const duration = sourceValue(job.heading.original, job.duration);
+    const date = roleDateRange.exec(job.heading.original.replace(/\n/g, " "))?.[0];
+    const headingChunk = chunks.get(heading.chunkId);
+    const adjacent = input.chunks[(order.get(heading.chunkId) ?? -1) + 1];
+    const following = headingChunk?.content.slice(heading.end).split("\n").map((line) => line.trim()).find(Boolean) ||
+      (adjacent?.section === headingChunk?.section ? adjacent?.content.split("\n", 1)[0] : undefined);
+    const adjacentDate = following && roleDateRange.exec(following)?.index === 0 ? roleDateRange.exec(following)?.[0] : undefined;
+    const duration = normalizeRoleDates(date ?? adjacentDate ?? sourceValue(job.heading.original, job.duration));
     if (!role && !company) return [];
     const id = "experience-" + (index + 1);
     return [{ id, role, company, duration, bullets: entryBullets(job, heading, id, workSections) }];
@@ -546,7 +595,20 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     const bullets = entryBullets(project, heading, id, projectSections);
     const projectText = [project.heading.original, ...bullets.map(({ original }) => original)].join("\n");
     const techStack = project.techStack.filter((tool) => sourceValue(projectText, tool));
-    return { id, name, techStack, bullets };
+    const next = allHeadings.find((candidate) => position(candidate, heading) > 0 &&
+      (candidate.chunkId !== heading.chunkId || candidate.start >= heading.end));
+    const source = input.chunks.filter((chunk) => projectSections.includes(chunk.section) &&
+      (order.get(chunk.id) ?? 0) >= (order.get(heading.chunkId) ?? 0) && (!next || (order.get(chunk.id) ?? 0) <= (order.get(next.chunkId) ?? 0)))
+      .map(({ id: chunkId, content }) => content.slice(chunkId === heading.chunkId ? heading.start : 0,
+        chunkId === next?.chunkId ? next.start : undefined)).join("\n");
+    const stripUrls = (value: string) => resumeUrls(value).reduce((text, link) => text.replace(link.text, ""), value).replace(/\s*[|:??-]\s*$/, "").trim();
+    const bulletUrls = new Set(distinctUrls(bullets.map(({ original }) => original).join("\n")));
+    const links = distinctUrls(source).filter((url) => !bulletUrls.has(url));
+    const sourceStack = source.split("\n").flatMap((line) => {
+      const tools = line.match(/^(?:tech(?:nology)? stack|technologies(?: used)?|tools used)\s*:\s*(.+)$/i)?.[1];
+      return tools ? tools.split(/[,;|]/).map((tool) => tool.trim()).filter(Boolean) : [];
+    });
+    return { id, name: stripUrls(name), techStack: [...new Set([...sourceStack, ...techStack])], links, bullets };
   });
 
   const originalCategories = proposal.skillCategories.flatMap(({ evidence, category, items: listed }) => {
@@ -556,9 +618,24 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     return grounded.length ? [{ category: sourceValue(evidence.original, category) || "Skills", items: grounded }] : [];
   });
 
+  const skillKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+  const groups = originalSkillGroups(input.chunks);
+  const preserved = new Set(groups.flatMap(({ items }) => items.map(skillKey)));
+  for (const { category, items } of originalCategories) {
+    for (const item of items) {
+      const key = skillKey(item);
+      const isPartial = groups.some((group) => group.items.some((skill) => keywordPattern(item).test(comparisonText(skill))));
+      if (preserved.has(key) || isPartial) continue;
+      const group = groups.find((group) => skillKey(group.category) === skillKey(category));
+      if (group) group.items.push(item);
+      else groups.push({ category, items: [item] });
+      preserved.add(key);
+    }
+  }
+
   const existingSkills = [
     ...input.chunks.filter(({ section }) => section === "Skills").map(({ content }) => content),
-    ...originalCategories.flatMap(({ items }) => items),
+    ...groups.flatMap(({ items }) => items),
   ];
   const verifiedBullets = [...experience, ...projects].flatMap(({ bullets }) => bullets);
   const skillEvidence: TailoredResumeResult["skills"]["evidence"] = [];
@@ -579,14 +656,17 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   }
   const suggestedAdditions = skillEvidence.map(({ keyword }) => keyword);
   return {
-    contactInfo, summary, experience, projects, skills: { originalCategories, suggestedAdditions, evidence: skillEvidence },
+    contactInfo, summary, experience, projects, skills: {
+      originalCategories: input.mode === "general" ? organizeFlatSkills(groups) : groups,
+      suggestedAdditions, evidence: skillEvidence,
+    },
     items, pending, contexts, jdTerms, protectedText, modelChanges, rejectedChanges,
   };
 }
 
 function applySuggestions(chunks: ResumeChunk[], items: TailoredText[], skills: string[]) {
   const projected = chunks.map((chunk) => {
-    const edits = items.flatMap((item) => item.source?.chunkId === chunk.id && item.original !== item.rewritten
+    const edits = items.flatMap((item) => item.source?.chunkId === chunk.id && substantiveChange(item.original, item.rewritten)
       ? [{ ...item.source, rewritten: item.rewritten }] : []);
     let content = chunk.content;
     for (const edit of edits.sort((a, b) => b.start - a.start)) {
@@ -602,21 +682,23 @@ async function deepenBullets(
   client: GoogleGenAI, input: TailorRequest, bullets: TailoredBullet[], contexts: Map<string, string>,
   protectedText: string[], jdTerms: string[], contextGaps: string[], evidence: ReturnType<typeof resumeEvidence>, signal: AbortSignal,
 ) {
-  const substantial = (item: TailoredText) => item.keywordsAdded.length > 0 ||
-    item.original.replace(/^\S+\s+/u, "") !== item.rewritten.replace(/^\S+\s+/u, "");
-  const target = Math.ceil(bullets.length * 0.6);
+  const general = input.mode === "general";
+  const substantial = (item: TailoredText) => substantiveBullet(item.original, item.rewritten) || (!general && item.keywordsAdded.length > 0);
+  const target = Math.ceil(bullets.length * (general ? 0.7 : 0.6));
   const opener = (text: string) => text.match(/^\p{L}+/u)?.[0].toLowerCase() ?? "";
   const counts = new Map<string, number>();
   for (const item of bullets) counts.set(opener(item.rewritten), (counts.get(opener(item.rewritten)) ?? 0) + 1);
   const needsDepth = bullets.filter(substantial).length < target;
-  const candidates = bullets.filter((item) => contextGaps.length || (counts.get(opener(item.rewritten)) ?? 0) >= 4 ||
+  const candidates = bullets.filter((item) => contextGaps.length || (!general && (counts.get(opener(item.rewritten)) ?? 0) >= 4) ||
     (needsDepth && !substantial(item))).slice(0, 48);
   if (!candidates.length) return;
   const selected = new Map(candidates.map((item) => [item.id, item]));
   const output = await client.models.generateContent({
     model: "gemini-3.5-flash-lite",
     contents: JSON.stringify({
-      bulletCandidates: candidates.map(({ id, original, rewritten }) => ({ id, original, current: rewritten })),
+      bulletCandidates: candidates.map(({ id, original, rewritten }) => ({
+        id, original, current: rewritten, ...(general ? { verifiedEntrySource: contexts.get(id) } : {}),
+      })),
       jdSummary: input.jdSummary,
       supportedJobTerms: evidence.terms,
       skillsLackingContext: contextGaps,
@@ -624,7 +706,8 @@ async function deepenBullets(
       resume: input.chunks,
     }),
     config: {
-      systemInstruction: systemInstruction + " This pass is for bullet wording only. Return id and rewritten for worthwhile improvements over the current text. Prioritize skillsLackingContext where there is clear evidence tying the skill to the work. If the resume only lists the skill generally, keep the work claim distinct and omit the skill if it does not fit naturally. Do not lose useful JD terms in the current draft. Keep all original claims and skip irrelevant terms.",
+      systemInstruction: systemInstruction + " This pass is for bullet wording only. Return id and rewritten for worthwhile improvements over the current text." +
+        (input.mode === "general" ? generalInstruction : " Prioritize skillsLackingContext where there is clear evidence tying the skill to the work. If the resume only lists the skill generally, keep the work claim distinct and omit the skill if it does not fit naturally. Keep useful JD terms in the current draft and preserve all original claims."),
       responseMimeType: "application/json",
       responseSchema: bulletRewriteSchema,
       maxOutputTokens: 12_288,
@@ -639,10 +722,13 @@ async function deepenBullets(
     if (!item) continue;
     selected.delete(id);
     const candidate = stripSkillsFooter(rewritten);
-    if (candidate === item.original || candidate === item.rewritten || !preservesSourceFacts(item.original, candidate, protectedText) ||
+    const entryContext = contexts.get(id) ?? "";
+    if (!substantiveChange(item.original, candidate) || !substantiveChange(item.rewritten, candidate) ||
+        (general && !generalBulletEdit(item.original, candidate, entryContext, evidence.skills)) ||
+        !preservesSourceFacts(item.original, candidate, protectedText) ||
         !keepsJobTerms(item.original, candidate, jdTerms) || !keepsJobTerms(item.rewritten, candidate, jdTerms) ||
         inventsMustHave(candidate, input, evidence)) continue;
-    pending.push({ item, candidate, entryContext: contexts.get(id) ?? "" });
+    pending.push({ item, candidate, entryContext });
   }
   const decisions = await auditRewrites(client, pending, input.chunks, signal);
   for (const { item, candidate } of pending) {
@@ -652,7 +738,7 @@ async function deepenBullets(
     const previous = opener(item.rewritten);
     const next = opener(edit.rewritten);
     const varies = previous !== next && (counts.get(previous) ?? 0) >= 4 && (counts.get(next) ?? 0) < 3;
-    if ((substantial({ ...item, ...edit }) || varies) && edit.rewritten !== item.original) {
+    if ((substantial({ ...item, ...edit }) || (!general && varies)) && substantiveChange(item.original, edit.rewritten)) {
       const { rewritten, reason, keywordsAdded } = edit;
       Object.assign(item, { rewritten, reason, keywordsAdded, confidence: "high" });
       counts.set(previous, (counts.get(previous) ?? 1) - 1);
@@ -683,7 +769,7 @@ export function createTailorService(apiKey: string | undefined) {
         model: "gemini-3.5-flash-lite",
         contents: JSON.stringify({
           chunks: input.chunks,
-          jdSummary: input.jdSummary,
+          ...(input.mode === "general" ? { mode: "general", detectedRole: roleTitle, roleBenchmark: input.jdSummary.domainKeywords } : { jdSummary: input.jdSummary }),
           missingKeywords: input.missingKeywords,
           termsWithoutKeywordEvidence,
           skillsLackingContext: contextGaps,
@@ -692,7 +778,7 @@ export function createTailorService(apiKey: string | undefined) {
           phrasingExamples: phrasingExamples(input),
         }),
         config: {
-          systemInstruction,
+          systemInstruction: systemInstruction + (input.mode === "general" ? generalInstruction : ""),
           responseMimeType: "application/json",
           responseSchema,
           maxOutputTokens: 24_576,
@@ -721,8 +807,14 @@ export function createTailorService(apiKey: string | undefined) {
         contextualChanges++;
       }
       try {
-        await deepenBullets(client, input, [...resume.experience, ...resume.projects].flatMap(({ bullets }) => bullets),
-          contexts, protectedText, jdTerms, contextGaps, evidence, AbortSignal.any([signal, AbortSignal.timeout(18_000)]));
+        const bullets = [...resume.experience, ...resume.projects].flatMap((entry) => entry.bullets);
+        const general = input.mode === "general";
+        const refinementSignal = AbortSignal.any([signal, AbortSignal.timeout(general ? 35_000 : 18_000)]);
+        const passes = general ? 2 : 1;
+        for (let pass = 0; pass < passes; pass++) {
+          await deepenBullets(client, input, bullets, contexts, protectedText, jdTerms, contextGaps, evidence, refinementSignal);
+          if (general && bullets.filter((item) => substantiveBullet(item.original, item.rewritten)).length >= Math.ceil(bullets.length * .7)) break;
+        }
       } catch (error) {
         signal.throwIfAborted();
         console.warn("[tailor] Optional bullet pass failed", { scanId: input.scanId,
@@ -732,12 +824,19 @@ export function createTailorService(apiKey: string | undefined) {
       console.info("[tailor] Gemini response grounded", {
         scanId: input.scanId, passages: items.length, modelChanges, contextualChanges,
         rejectedChanges: rejectedChanges - contextualChanges,
-        rewritten: items.filter(({ original, rewritten }) => original !== rewritten).length,
+        rewritten: items.filter(({ original, rewritten }) => substantiveChange(original, rewritten)).length,
       });
       const projected = applySuggestions(input.chunks, items, resume.skills.suggestedAdditions);
       const changed = new Set(projected.filter((chunk, index) => chunk.content !== input.chunks[index]?.content).map(({ id }) => id));
       stage = "projected scoring";
-      const projectedAudit = changed.size ? await scoreResumeAudit(client, input.jdSummary, roleTitle, projected, signal) : baselineAudit;
+      const projectedAudit = input.mode === "general" ? computeGeneralAudit(resumeDocumentChunks({
+        contactInfo: resume.contactInfo, summary: resume.summary.rewritten, skills: resume.skills.originalCategories,
+        experience: resume.experience.map(({ role, company, duration, bullets }) =>
+          ({ role, company, duration, bullets: bullets.map(({ rewritten }) => rewritten) })),
+        projects: resume.projects.map(({ name, links, techStack, bullets }) =>
+          ({ name, links, techStack, bullets: bullets.map(({ rewritten }) => rewritten) })),
+        education: input.chunks.filter(({ section }) => section === "Education").flatMap(({ content }) => content.split("\n")),
+      }), input.jdSummary) : changed.size ? await scoreResumeAudit(client, input.jdSummary, roleTitle, projected, signal) : baselineAudit;
       const previouslyMissing = new Set(termsWithoutKeywordEvidence.map(comparisonText));
       const newlyCoveredKeywords = projectedAudit.matchedKeywords.map(({ keyword }) => keyword)
         .filter((keyword) => previouslyMissing.has(comparisonText(keyword)));

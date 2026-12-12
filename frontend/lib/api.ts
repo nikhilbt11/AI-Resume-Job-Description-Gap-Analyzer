@@ -1,6 +1,6 @@
 import { isAnalysisResult, isRecord, type AnalysisResult, type AnalysisStage } from "./analysis";
 import { cleanSuggestedSkills, isTailoredResumeResult } from "./tailor";
-import type { TailorRequest } from "../../shared/tailor.js";
+import type { ScanMode, TailorRequest } from "../../shared/tailor.js";
 import type { TailorCompletion } from "../../shared/account.js";
 import type { FinalResumePayload, ResumeExportFormat } from "../../shared/resume-export.js";
 
@@ -130,6 +130,7 @@ async function readAnalysisStream(stream: ReadableStream<Uint8Array>, onStage: (
 export async function submitAnalysis(
   file: File,
   jdText: string,
+  mode: ScanMode,
   owner: { guestId: string } | { token: string },
   signal: AbortSignal,
   onStage: (stage: AnalysisStage) => void,
@@ -137,7 +138,8 @@ export async function submitAnalysis(
   const form = new FormData();
   const pdf = file.type === "application/pdf" ? file : new Blob([file], { type: "application/pdf" });
   form.set("resume", pdf, file.name);
-  form.set("jdText", jdText);
+  form.set("mode", mode);
+  if (mode === "job_match") form.set("jdText", jdText);
   if ("guestId" in owner) form.set("guestId", owner.guestId);
 
   return withTimeout(signal, 100_000, async (requestSignal) => {
@@ -157,12 +159,12 @@ export async function submitAnalysis(
 }
 
 export function submitTailoring(input: TailorRequest, signal: AbortSignal, token?: string): Promise<TailorCompletion> {
-  const { scanId, chunks, jdSummary, missingKeywords, matchedKeywords } = input;
+  const { scanId, mode, chunks, jdSummary, missingKeywords, matchedKeywords } = input;
   return withTimeout(signal, 100_000, async (requestSignal) => {
     const data = await jsonData(await fetch(apiUrl + "/api/tailor", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
-      body: JSON.stringify({ scanId, chunks, jdSummary, missingKeywords, matchedKeywords }),
+      body: JSON.stringify({ scanId, mode, chunks, jdSummary, missingKeywords, matchedKeywords }),
       signal: requestSignal,
       cache: "no-store",
     }));
@@ -204,11 +206,11 @@ export function fetchResumeExport(resume: FinalResumePayload, format: ResumeExpo
   });
 }
 
-export async function estimateResume(resume: FinalResumePayload, job: Pick<AnalysisResult, "jdSummary" | "roleTitle">,
+export async function estimateResume(resume: FinalResumePayload, job: Pick<AnalysisResult, "jdSummary" | "roleTitle" | "mode">,
   roleFit: number | undefined, signal: AbortSignal): Promise<{ pages: number; score: number | null }> {
   const data = await request("/api/export/estimate", signal, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ resume, jdSummary: job.jdSummary, roleTitle: job.roleTitle, roleFit }),
+    body: JSON.stringify({ resume, jdSummary: job.jdSummary, roleTitle: job.roleTitle, mode: job.mode, roleFit }),
   });
   if (!isRecord(data) || typeof data.pages !== "number" || !Number.isInteger(data.pages) || data.pages < 1 ||
       (data.score !== null && (typeof data.score !== "number" || !Number.isFinite(data.score) || data.score < 0 || data.score > 100))) {

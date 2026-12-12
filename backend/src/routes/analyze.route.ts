@@ -3,6 +3,7 @@ import { Router } from "express";
 import type { Request } from "express";
 import { rateLimit } from "express-rate-limit";
 import multer from "multer";
+import type { ScanMode } from "../../contracts/tailor.js";
 import type { ScanAnalysis } from "../../contracts/account.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import { readGuestId, type GuestQuota } from "../guest.js";
@@ -25,7 +26,7 @@ const receiveResume = multer({
       callback(null, true);
     }
   },
-  limits: { fileSize: maxPdfBytes + 1, files: 1, fields: 3, parts: 5, fieldSize: maxJdCharacters * 4 },
+  limits: { fileSize: maxPdfBytes + 1, files: 1, fields: 4, parts: 6, fieldSize: maxJdCharacters * 4 },
 }).single("resume");
 
 export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, geminiApiKey: string | undefined, bypass: boolean) {
@@ -43,7 +44,7 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
 
   router.post("/", requests, (request, response, next) => {
     if (!request.is("multipart/form-data")) {
-      next(new HttpError(415, "Send the resume and job description as multipart/form-data."));
+      next(new HttpError(415, "Send the resume as multipart/form-data."));
       return;
     }
 
@@ -52,7 +53,7 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
         const limit = error.code === "LIMIT_FILE_SIZE" || error.code === "LIMIT_FIELD_VALUE";
         next(new HttpError(limit ? 413 : 400, error.code === "LIMIT_FILE_SIZE"
           ? "The resume PDF exceeds 5 MB."
-          : limit ? "A multipart field is too large." : "Send one resume PDF and the jdText and guestId fields."));
+          : limit ? "A multipart field is too large." : "Send one resume PDF with the mode and any applicable text fields."));
       } else if (error instanceof HttpError) {
         next(error);
       } else if (error) {
@@ -67,9 +68,14 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
       throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
     }
     const owner = request.user ? { userId: request.user.id } : guestOwner(readGuestId(body), request.ip);
-    const jdText = body && typeof body === "object" && "jdText" in body && typeof body.jdText === "string"
+    const requested = body && typeof body === "object" && "mode" in body ? body.mode : undefined;
+    if (requested !== undefined && requested !== "job_match" && requested !== "general") {
+      throw new HttpError(400, "Choose job_match or general as the scan mode.");
+    }
+    const mode: ScanMode = requested ?? "job_match";
+    const jdText = mode === "job_match" && body && typeof body === "object" && "jdText" in body && typeof body.jdText === "string"
       ? body.jdText.trim() : "";
-    if (jdText.length < 50 || jdText.length > maxJdCharacters) {
+    if (mode === "job_match" && (jdText.length < 50 || jdText.length > maxJdCharacters)) {
       throw new HttpError(400, "Enter a job description between 50 and 20,000 characters.");
     }
     if (!file?.size) throw new HttpError(400, "Upload a non-empty PDF in the resume field.");
@@ -97,12 +103,12 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
       const chunks = await parseResume(file.buffer);
       controller.signal.throwIfAborted();
       progress("embedding");
-      const result = await analyze(jdText, chunks, () => progress("scoring"), controller.signal);
+      const result = await analyze(jdText, chunks, () => progress("scoring"), controller.signal, mode);
       controller.signal.throwIfAborted();
       if (response.destroyed) return;
 
       const scanId = randomUUID();
-      const analysis = { scanId, chunks, ...result };
+      const analysis = { scanId, mode, chunks, ...result };
       scans.record(analysis, owner, jdText, companyOrTag);
       const output: ApiResponse<ScanAnalysis> = {
         success: true,

@@ -1,4 +1,4 @@
-import type { AtsAudit, TailoredResumeResult, TailorRequest } from "./tailor.js";
+import type { AtsAudit, ScanMode, TailoredResumeResult, TailorRequest } from "./tailor.js";
 import type { FinalResumePayload } from "./resume-export.js";
 
 export interface AccountUser {
@@ -27,6 +27,7 @@ export type ReviewDecision = { mode: "accept" | "original" | "edit"; text?: stri
 export type SavedReview = { decisions: Record<string, ReviewDecision>; selectedSkills: string[] };
 export type ScanListItem = {
   id: string;
+  mode?: ScanMode;
   roleTitle: string;
   companyOrTag: string;
   baselineScore: number;

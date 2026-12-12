@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { SavedReview, SavedScan, TailorCompletion } from "../../shared/account.js";
 import type { FinalResumePayload } from "../../shared/resume-export.js";
 import type { TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
+import { substantiveChange } from "../../backend/src/services/resume-hygiene";
 import type { AnalysisResult } from "../lib/analysis";
 import { saveReview } from "../lib/account";
 import { errorMessage, submitTailoring } from "../lib/api";
@@ -15,7 +16,7 @@ import { ErrorBanner } from "./error-banner";
 import { ResumeExport } from "./resume-export";
 
 function HighlightedText({ original, revised }: { original: string; revised: string }) {
-  if (original === revised) return original;
+  if (!substantiveChange(original, revised)) return original;
   return revisedWords(original, revised).map(({ text, added }, index) =>
     added ? <mark key={index}>{text}</mark> : <Fragment key={index}>{text}</Fragment>);
 }
@@ -78,7 +79,10 @@ function DiffReview({
   }) ?? [];
   const changes = review.changedCount;
   const skills = review.finalResumeState.skills.additions.length;
-  const modified = (item: TailoredText) => item.original !== item.rewritten || review.decisions[item.id]?.mode === "edit";
+  const modified = (item: TailoredText) => {
+    const decision = review.decisions[item.id];
+    return substantiveChange(item.original, decision?.mode === "edit" ? decision.text ?? item.rewritten : item.rewritten);
+  };
   const show = (section: "Summary" | "Experience" | "Projects" | "Skills") =>
     filter === "All Items" || filter === section || filter === "Modified Only";
   const visibleBullet = (item: TailoredText) => filter !== "Modified Only" || modified(item);
@@ -320,7 +324,7 @@ export function TailorWorkspace({ analysis, token, saved, guest, initialTab, onC
           {!result && (
             <div>
               <button className="primary" type="button" disabled={pending} onClick={generate}>
-                Generate Tailored Resume (Anti-Hallucination)
+                {analysis.mode === "general" ? "Generate ATS Resume" : "Generate Tailored Resume (Anti-Hallucination)"}
               </button>
               {pending && <p className="mt-2 text-xs text-[var(--muted)]" role="status">Grounding suggestions in your resume…</p>}
               {error && <ErrorBanner message={error} onRetry={pending ? undefined : generate} />}

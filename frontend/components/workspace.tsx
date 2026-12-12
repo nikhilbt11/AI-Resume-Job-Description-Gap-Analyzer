@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ScanMode } from "../../shared/tailor.js";
 import type { AccountSession, SavedScan, TailorCompletion } from "../../shared/account.js";
 import { currentUser, freeTrialLimitMessage, sessionKey } from "../lib/account";
 import { ApiError, checkGuest, checkHealth, errorMessage, submitAnalysis, type GuestSession } from "../lib/api";
@@ -37,6 +38,7 @@ const maxDescription = 20_000;
 
 export function Workspace() {
   const [file, setFile] = useState<File | null>(null);
+  const [mode, setMode] = useState<ScanMode>("job_match");
   const [description, setDescription] = useState("");
   const [connection, setConnection] = useState<Connection>("checking");
   const [guest, setGuest] = useState<Guest>("checking");
@@ -94,6 +96,7 @@ export function Workspace() {
   const showSavedScan = useCallback((scan: SavedScan, userId: string) => {
     resetResult();
     setFile(null);
+    setMode(scan.analysis.mode ?? "job_match");
     setDescription(scan.jdText);
     setResult(scan.analysis);
     setSaved(scan);
@@ -127,6 +130,7 @@ export function Workspace() {
           guestWorkspace.current = guest;
           setGuestStart(guest);
           setResult(guest.analysis);
+          setMode(guest.analysis.mode ?? "job_match");
           setDescription(guest.jdText);
         }
       } catch (failure) {
@@ -191,8 +195,12 @@ export function Workspace() {
 
   const session = connection === "online" && typeof guest === "object" ? guest : null;
   const guestUnavailable = connection === "offline" || guest === "unavailable";
-  const jdText = description.trim();
-  const validDescription = jdText.length >= minDescription && jdText.length <= maxDescription;
+  const general = mode === "general";
+  const progressSteps = general ? [
+    ["extracting", "Extracting PDF text..."], ["embedding", "Identifying your primary role..."], ["scoring", "Calculating ATS readiness..."],
+  ] as const : stages;
+  const jdText = general ? "" : description.trim();
+  const validDescription = general || (jdText.length >= minDescription && jdText.length <= maxDescription);
   const hasCredit = Boolean(account && (account.user.credits > 0 || account.user.bypassLimit));
   const trialCapped = !!account?.user.freeTrialCapped && account.user.credits === 0;
   const ready = Boolean(file && validDescription && connection === "online" && !restoring &&
@@ -206,7 +214,7 @@ export function Workspace() {
     : session ? (session.scansRemaining === 1 ? "Guest Mode: 1 Free Scan Available" : "Guest Mode: 0 Free Scans Available")
     : guestUnavailable ? "Guest Mode: Availability unknown" : "Guest Mode: Checking availability";
 
-  let actionHint = "Add a PDF and a job description of at least 50 characters.";
+  let actionHint = general ? "Add a PDF to audit your resume for ATS readiness." : "Add a PDF and a job description of at least 50 characters.";
   if (trialCapped) actionHint = freeTrialLimitMessage;
   else if (account && !hasCredit) actionHint = "You need one credit to complete a scan.";
   else if (!account && guestUnavailable) actionHint = "Guest availability could not be checked.";
@@ -327,7 +335,7 @@ export function Workspace() {
     setStage("uploading");
 
     try {
-      const analysis = await submitAnalysis(file, jdText, owner, controller.signal, (progress) => {
+      const analysis = await submitAnalysis(file, jdText, mode, owner, controller.signal, (progress) => {
         if (!controller.signal.aborted) setStage(progress);
       });
       if (!controller.signal.aborted) {
@@ -435,16 +443,21 @@ export function Workspace() {
           <section className="panel input-panel" id="resume-inputs" hidden={inputsCollapsed} aria-labelledby="input-title">
             <div className="panel-heading">
               <h2 id="input-title">Resume & job description</h2>
-              <p>Add the materials you want to compare.</p>
+              <p>{general ? "Assess ATS readiness for your primary role." : "Compare your resume with a specific job posting."}</p>
             </div>
             <fieldset disabled={!!stage} className="min-w-0">
+              <div className="scan-mode" role="group" aria-label="Resume analysis mode">
+                {([["job_match", "Target a Specific Job"], ["general", "ATS Readiness & Generator"]] as const).map(([value, label]) => (
+                  <button type="button" key={value} aria-pressed={mode === value} onClick={() => { setMode(value); setError(""); }}>{label}</button>
+                ))}
+              </div>
               <ResumeUpload file={file} onChange={(nextFile) => {
                 if (activeRequest.current) return;
                 setFile(nextFile);
                 setError("");
               }} />
 
-              <div className="mt-6">
+              {!general && <div className="mt-6">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <label className="field-label" htmlFor="job-description">Job description</label>
                   <button type="button" className="text-action" onClick={() => {
@@ -469,12 +482,12 @@ export function Workspace() {
                 <p className="mt-1 text-right text-xs tabular-nums text-[var(--muted)]" id="description-count">
                   {description.length} {description.length === 1 ? "character" : "characters"}
                 </p>
-              </div>
+              </div>}
             </fieldset>
 
             <div className="mt-5">
               <button className="primary" type="button" disabled={!ready} onClick={analyze}>
-                {stage ? "Analyzing Resume" : "Analyze & Tailor Resume"} <span aria-hidden="true">→</span>
+                {stage ? "Analyzing Resume" : general ? "Optimize Resume for ATS" : "Analyze & Tailor Resume"} <span aria-hidden="true">→</span>
               </button>
               {error && <ErrorBanner message={error} onRetry={ready ? analyze : undefined} />}
               {connection === "offline" && <ErrorBanner message="The analysis API is offline." onRetry={retryConnection} />}
@@ -487,8 +500,9 @@ export function Workspace() {
 
           <section className="panel result-panel" aria-labelledby="results-title">
             <div className="panel-heading">
-              <h2 id="results-title">{result ? "Resume analysis" : "Analysis preview"}</h2>
-              <p>{result ? result.roleTitle + " · Estimated alignment with this job description" : "Compare your resume against the job requirements."}</p>
+              <h2 id="results-title">{result?.mode === "general" ? "Enterprise ATS Parsing & Ranking Simulation" : result ? "Resume analysis" : "Analysis preview"}</h2>
+              <p>{result ? result.roleTitle + (result.mode === "general" ? " · ATS Readiness & Generator" : " · Estimated alignment with this job description")
+                : general ? "See how your resume scores on five ATS readiness criteria." : "Compare your resume against the job requirements."}</p>
             </div>
             {result && <div hidden={!!stage}><TailorWorkspace key={result.scanId + "-" + view} analysis={result} token={token} saved={saved}
               guest={guestStart} initialTab={saved ? readScanTab(saved.id) : undefined}
@@ -507,11 +521,11 @@ export function Workspace() {
             {stage ? (
               <div>
                 <p className="mb-3 text-sm font-semibold" role="status">
-                  {stage === "uploading" ? "Uploading resume…" : stages.find(([key]) => key === stage)?.[1]}
+                  {stage === "uploading" ? "Uploading resume…" : progressSteps.find(([key]) => key === stage)?.[1]}
                 </p>
                 <ol className="analysis-steps" aria-label="Analysis progress">
-                  {stages.map(([key, label], index) => {
-                    const current = stages.findIndex(([value]) => value === stage);
+                  {progressSteps.map(([key, label], index) => {
+                    const current = progressSteps.findIndex(([value]) => value === stage);
                     return (
                       <li key={key} data-state={index < current ? "complete" : index === current ? "active" : "pending"}
                         aria-current={index === current ? "step" : undefined}>
@@ -525,7 +539,7 @@ export function Workspace() {
               : !result && !restoreError ? (
               <div className="preview-list">
                 <div className="preview-item">
-                  <div className="preview-copy"><h3>Baseline ATS Score</h3><p>Estimated alignment with the role</p></div>
+                  <div className="preview-copy"><h3>Baseline ATS Score</h3><p>{general ? "Estimated ATS readiness" : "Estimated alignment with the role"}</p></div>
                   <span className="score" aria-label="Pending score">—<span> / 100</span></span>
                 </div>
                 <div className="preview-item">

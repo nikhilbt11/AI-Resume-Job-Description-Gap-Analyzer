@@ -6,6 +6,7 @@ import { HttpError } from "../api.js";
 import { validateResume } from "../services/resume-request.js";
 import { estimateResumePages, generateDocxBuffer, generatePdfBuffer, resumeDocumentChunks } from "../services/export.service.js";
 import { computeAtsAudit } from "../services/ats-audit.js";
+import { computeGeneralAudit } from "../services/general-ats.js";
 
 function isJob(value: unknown): value is JdSummary {
   return !!value && typeof value === "object" &&
@@ -41,7 +42,8 @@ export function createExportRouter() {
     const hasWork = chunks.some(({ section }) => section === "Experience" || section === "Projects");
     const responsibilitySimilarities = jdSummary.keyResponsibilities.map(() => hasWork ? (roleFit ?? 0) / 100 : 0);
     const pages = await estimateResumePages(resume);
-    const score = roleFit === undefined && hasWork && jdSummary.keyResponsibilities.length ? null
+    const score = "mode" in body && body.mode === "general" ? computeGeneralAudit(chunks, jdSummary).totalScore
+      : roleFit === undefined && hasWork && jdSummary.keyResponsibilities.length ? null
       : computeAtsAudit({ chunks, responsibilitySimilarities }, { ...jdSummary, targetRoleTitle: roleTitle }).totalScore;
     response.set("Cache-Control", "no-store").json({ success: true, message: "Resume estimate ready.", data: { pages, score } });
   });

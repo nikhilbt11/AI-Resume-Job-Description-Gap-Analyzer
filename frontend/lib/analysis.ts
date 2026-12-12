@@ -20,13 +20,19 @@ function stringList(value: unknown) {
   return Array.isArray(value) && value.every((item: unknown) => typeof item === "string");
 }
 
-const pillarIds = ["hardSkills", "roleFit", "experienceProof", "titleMatch", "impact", "hygiene"];
+const jobPillars = ["hardSkills", "roleFit", "experienceProof", "titleMatch", "impact", "hygiene"];
+const generalPillars = ["actionVerbs", "impact", "skillsOrganization", "roleDensity", "hygiene"];
 const auditScore = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
 
 export function isAtsAudit(value: unknown): value is AtsAudit {
-  return isRecord(value) && auditScore(value.totalScore) &&
-    Array.isArray(value.pillars) && value.pillars.length === pillarIds.length &&
-    recordList(value.pillars, ({ id, label, weight, score, detail }) => typeof id === "string" && pillarIds.includes(id) &&
+  if (!isRecord(value) || !Array.isArray(value.pillars)) return false;
+  const pillars: unknown[] = value.pillars;
+  const ids = new Set(pillars.map((pillar) => isRecord(pillar) ? pillar.id : undefined));
+  return auditScore(value.totalScore) &&
+    (value.numericImpactMetrics === undefined || (typeof value.numericImpactMetrics === "number" &&
+      Number.isInteger(value.numericImpactMetrics) && value.numericImpactMetrics >= 0)) &&
+    [jobPillars, generalPillars].some((expected) => pillars.length === expected.length && expected.every((id) => ids.has(id))) &&
+    recordList(pillars, ({ label, weight, score, detail }) =>
       typeof label === "string" && auditScore(weight) && auditScore(score) && typeof detail === "string") &&
     recordList(value.hygieneChecks, ({ label, status, detail }) => typeof label === "string" &&
       (status === "pass" || status === "warn") && typeof detail === "string") && stringList(value.knockoutAlerts) &&
@@ -35,6 +41,7 @@ export function isAtsAudit(value: unknown): value is AtsAudit {
 
 export function isAnalysisResult(value: unknown): value is AnalysisResult {
   return isRecord(value) && typeof value.scanId === "string" && typeof value.roleTitle === "string" &&
+    (value.mode === undefined || value.mode === "job_match" || value.mode === "general") &&
     typeof value.baselineScore === "number" && value.baselineScore >= 0 && value.baselineScore <= 100 &&
     (value.baselineAudit === undefined || isAtsAudit(value.baselineAudit)) &&
     recordList(value.matchedKeywords, ({ keyword, matchedSection, chunkId, similarity, matchType }) =>

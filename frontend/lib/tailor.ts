@@ -1,5 +1,6 @@
 import type { ResumeChunk, SourceRange, TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
 import type { FinalResumePayload } from "../../shared/resume-export.js";
+import { normalizeRoleDates, substantiveChange } from "../../backend/src/services/resume-hygiene";
 import { isAtsAudit, isRecord } from "./analysis";
 
 export type Decision = { mode: "accept" | "original" | "edit"; text?: string };
@@ -45,8 +46,8 @@ export function isTailoredResumeResult(value: unknown): value is TailoredResumeR
     records(value.experience, ({ id, role, company, duration, bullets: items }) =>
       typeof id === "string" && typeof role === "string" && typeof company === "string" &&
       typeof duration === "string" && bullets(items)) &&
-    records(value.projects, ({ id, name, techStack, bullets: items }) =>
-      typeof id === "string" && typeof name === "string" && stringArray(techStack) && bullets(items)) &&
+    records(value.projects, ({ id, name, techStack, links, bullets: items }) =>
+      typeof id === "string" && typeof name === "string" && stringArray(techStack) && (links === undefined || stringArray(links)) && bullets(items)) &&
     isRecord(value.skills) && stringArray(value.skills.suggestedAdditions) &&
     records(value.skills.originalCategories, ({ category, items }) => typeof category === "string" && stringArray(items)) &&
     records(value.skills.evidence, ({ keyword, quote, source }) =>
@@ -72,7 +73,7 @@ export function reviewItems(result: TailoredResumeResult) {
 function resolvedText(item: TailoredText, decision: Decision | undefined) {
   if (decision?.mode === "original") return item.original;
   if (decision?.mode === "edit") return decision.text?.trim() || item.original;
-  return item.rewritten;
+  return substantiveChange(item.original, item.rewritten) ? item.rewritten : item.original;
 }
 
 export function buildReview(
@@ -117,7 +118,7 @@ export function buildReview(
     decisions,
     selectedSkills,
     finalResumeState,
-    changedCount: items.filter((item) => text(item) !== item.original).length,
+    changedCount: items.filter((item) => substantiveChange(item.original, text(item))).length,
   };
 }
 
@@ -137,11 +138,11 @@ export function finalResumePayload(draft: ResumeReview["finalResumeState"]): Fin
     contactInfo: draft.contactInfo,
     summary: draft.summary,
     experience: draft.experience.map(({ role, company, duration, bullets }) =>
-      ({ role, company, duration, bullets: bullets.map(({ text }) => text) })),
-    projects: draft.projects.map(({ name, techStack, bullets }) =>
-      ({ name, techStack, bullets: bullets.map(({ text }) => text) })),
+      ({ role, company, duration: normalizeRoleDates(duration), bullets: bullets.map(({ text }) => text) })),
+    projects: draft.projects.map(({ name, techStack, links, bullets }) =>
+      ({ name, techStack, ...(links?.length ? { links } : {}), bullets: bullets.map(({ text }) => text) })),
     skills: additions.length ? [...categories, { category: "Additional skills", items: additions }] : categories,
-    education: sectionLines("Education"),
+    education: sectionLines("Education").map(normalizeRoleDates),
     certifications: sectionLines("Certifications"),
     activities: sectionLines("Extra-Curricular Activities"),
     achievements: sectionLines("Achievements"),

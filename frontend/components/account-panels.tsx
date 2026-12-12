@@ -152,6 +152,7 @@ export function HistoryPanel({ token, onClose, onOpen, onDeleted, onExpired }: {
         {items.map((scan) => (
           <li key={scan.id}>
             <h3>{scan.roleTitle}{scan.companyOrTag && " · " + scan.companyOrTag}</h3>
+            <p>{scan.mode === "general" ? "ATS Readiness & Generator" : "Target Job"}</p>
             <p>{scan.baselineScore}% baseline · {scan.projectedScore}% projected · {new Date(scan.createdAt).toLocaleDateString()}</p>
             <div className="review-controls">
               <button type="button" className="review-button" disabled={!!selected} onClick={() => manage(scan.id, false)}>

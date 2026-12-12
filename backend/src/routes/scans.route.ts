@@ -13,9 +13,10 @@ function validId(id: string) {
   return id;
 }
 
-function listItem(scan: Pick<ScanData, "roleTitle" | "companyOrTag" | "baselineScore" | "projectedScore" | "createdAt"> & { _id: { toString(): string } }): ScanListItem {
+function listItem(scan: Pick<ScanData, "roleTitle" | "companyOrTag" | "baselineScore" | "projectedScore" | "createdAt" | "analysis"> & { _id: { toString(): string } }): ScanListItem {
   return {
     id: scan._id.toString(), roleTitle: scan.roleTitle, companyOrTag: scan.companyOrTag,
+    mode: scan.analysis?.mode ?? "job_match",
     baselineScore: scan.baselineScore, projectedScore: scan.projectedScore, createdAt: scan.createdAt.toISOString(),
   };
 }
@@ -55,7 +56,7 @@ export function createScansRouter(auth: Auth) {
     const userId = request.user!.id;
     await reconcileScans(userId);
     const scans = await Scan.find({ userId, state: "complete" })
-      .select("roleTitle companyOrTag baselineScore projectedScore createdAt").sort({ createdAt: -1, _id: -1 }).lean();
+      .select("roleTitle companyOrTag baselineScore projectedScore createdAt analysis.mode").sort({ createdAt: -1, _id: -1 }).lean();
     response.json({ success: true, message: "Scans loaded.", data: scans.map(listItem) } satisfies ApiResponse<ScanListItem[]>);
   });
 

@@ -44,7 +44,7 @@ const scanSchema = new Schema<ScanData>({
   guestId: { type: String, default: null },
   roleTitle: { type: String, required: true },
   companyOrTag: { type: String, default: "" },
-  jdText: { type: String, required: true },
+  jdText: { type: String, default: "" },
   baselineScore: { type: Number, required: true, min: 0, max: 100 },
   projectedScore: { type: Number, required: true, min: 0, max: 100 },
   matchedKeywords: { type: [matchedKeywordSchema], required: true },

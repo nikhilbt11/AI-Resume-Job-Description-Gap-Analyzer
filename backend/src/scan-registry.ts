@@ -5,8 +5,8 @@ import type { AtsAudit, TailorRequest } from "../contracts/tailor.js";
 import { HttpError } from "./api.js";
 
 export function fingerprint(payload: TailorRequest) {
-  const { scanId, chunks, jdSummary, missingKeywords, matchedKeywords } = payload;
-  const normalized = JSON.stringify({ scanId, chunks, jdSummary, missingKeywords, matchedKeywords }, (_key, value: unknown) => {
+  const { scanId, chunks, jdSummary, missingKeywords, matchedKeywords, mode } = payload;
+  const normalized = JSON.stringify({ scanId, chunks, jdSummary, missingKeywords, matchedKeywords, ...(mode === "general" ? { mode } : {}) }, (_key, value: unknown) => {
     if (value && typeof value === "object" && !Array.isArray(value)) {
       return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
     }

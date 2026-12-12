@@ -1,6 +1,8 @@
 import { PDFParse, PasswordException } from "pdf-parse";
 import type { ResumeChunk } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
+import { cleanResumeLine, datedSection, distinctUrls, normalizeRoleDates, roleDateRange, resumeUrls } from "./resume-hygiene.js";
+export { durationBadge } from "./resume-hygiene.js";
 
 export type { ResumeChunk } from "../../contracts/tailor.js";
 
@@ -13,6 +15,10 @@ const headings = new Map([
   ["projects", "Projects"],
   ["skills", "Skills"],
   ["technical skills", "Skills"],
+  ["core skills", "Skills"],
+  ["core competencies", "Skills"],
+  ["skills & technologies", "Skills"],
+  ["technical proficiencies", "Skills"],
   ["education", "Education"],
   ["certifications", "Certifications"],
   ["certification", "Certifications"],
@@ -31,9 +37,8 @@ const maxChunkLength = 850;
 const minChunkLength = 100;
 const overlapLength = 120;
 export const resumeBulletMarker = /^(?:[•●▪◦‣]\s*|[-*]\s+|\d{1,3}[.)]\s+)/u;
-export const resumeActionStart = /^(?:Achieved|Added|Analyzed|Applied|Assisted|Automated|Built|Collaborated|Configured|Contributed|Coordinated|Created|Deployed|Designed|Developed|Delivered|Documented|Enhanced|Established|Implemented|Improved|Integrated|Introduced|Launched|Led|Leveraged|Maintained|Managed|Migrated|Monitored|Optimized|Organized|Produced|Reduced|Resolved|Reviewed|Shipped|Supported|Tested|Tracked|Used|Utilized|Worked|Wrote)\b/u;
+export const resumeActionStart = /^(?:Achieved|Added|Analyzed|Applied|Assisted|Automated|Built|Collaborated|Configured|Contributed|Coordinated|Created|Deployed|Designed|Developed|Delivered|Documented|Enhanced|Established|Followed|Implemented|Improved|Integrated|Introduced|Launched|Led|Leveraged|Maintained|Managed|Migrated|Monitored|Optimized|Organized|Performed|Produced|Reduced|Resolved|Reviewed|Shipped|Supported|Tested|Tracked|Used|Utilized|Worked|Wrote)\b/u;
 const inlineBullet = new RegExp("(?<=\\.)\\s+(?=" + resumeActionStart.source.slice(1) + ")", "u");
-export const durationBadge = /^\d+\s*(?:days?|months?)$/i;
 export const contactEmail = /[\w.+-]+@[\w.-]+\.[\p{L}]{2,}/iu;
 export const headerExperience = /\b(?:i\s*t\s+|total\s+|work\s+)?experience\s*:\s*\d+(?:\.\d+)?\s*(?:years?|months?)\b/iu;
 export const linkedinLabel = /\bl\s*i\s*n\s*k\s*e\s*d\s*i\s*n\b/iu;
@@ -41,7 +46,7 @@ export const githubLabel = /\bg\s*i\s*t\s*h\s*u\s*b\b/iu;
 const jobSections = ["Resume", "Experience", "Work Experience", "Projects"];
 const duration = /(?:\s+[|·–—-]\s+|\s+)\d+(?:\.\d+)?\s+(?:days?|weeks?|months?|years?)$/i;
 const repeatedDuration = /(\s+(\d+(?:\.\d+)?\s+(?:days?|weeks?|months?|years?)))\s+\2$/i;
-const yearRange = /\b(?:19|20)\d{2}\s*(?:[-‐‑–—−]|to)\s*(?:(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}|present|current)\b/i;
+const legacyYearRange = /\b(?:19|20)\d{2}\s*(?:[-‐‑–—−]|to)\s*(?:(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}|present|current)\b/i;
 const techStackLine = /^(?:tech(?:nology)? stack|technologies used|tools used|technologies(?=\s*:|$)|stack(?=\s*:|$))\b/i;
 const titleWords = /^[\p{Lu}][\p{L}\p{N}+#.'()/&-]*(?:\s+(?:\(?[\p{Lu}\p{N}][\p{L}\p{N}+#.'()/&-]*|and|of|for|at|in|the|with)){1,11}$/u;
 
@@ -49,16 +54,18 @@ export function resumeEntryHeading(line: string, nextLine = "", section = "Resum
   if (!jobSections.includes(section)) return false;
   if (!line || resumeBulletMarker.test(line) || resumeActionStart.test(line) || techStackLine.test(line) ||
       /^(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}\s*(?:[-‐‑–—−]|to)\s*/i.test(line) ||
-      /^present$/i.test(line)) return false;
+      /^present$/i.test(line) || (roleDateRange.exec(line)?.index === 0) ||
+      resumeUrls(line).some(({ text }) => line.startsWith(text)) || /^links?\s*:/i.test(line)) return false;
   return /\s+[-–—]\s+|\|/u.test(line) || /\(professional project\)/i.test(line) ||
     techStackLine.test(nextLine) || (!/[.!?]$/.test(line) && titleWords.test(line)) ||
     (section === "Projects" && (duration.test(line) ||
       (/^[\p{Lu}][\p{L}\p{N}.+-]*[\p{L}\p{N}]$/u.test(line) &&
-        (resumeBulletMarker.test(nextLine) || resumeActionStart.test(nextLine)))));
+        (resumeBulletMarker.test(nextLine) || resumeActionStart.test(nextLine) ||
+          resumeUrls(nextLine).some(({ text }) => nextLine.startsWith(text))))));
 }
 
 export function resumeEntryBoundary(line: string, nextLine = "", section = "Resume") {
-  return yearRange.test(line) || /\bPresent\b/.test(line) || /^present$/i.test(line) || techStackLine.test(line) ||
+  return roleDateRange.test(line) || legacyYearRange.test(line) || /\bPresent\b/.test(line) || /^present$/i.test(line) || techStackLine.test(line) ||
     (jobSections.includes(section) && /\s+[-–—]\s+|\|/u.test(line)) ||
     resumeEntryHeading(line, nextLine, section);
 }
@@ -88,8 +95,22 @@ function supplementaryEntry(line: string, section: string) {
 }
 
 function normalizeParagraphs(lines: string[], section: string): string {
+  const dated = datedSection(section);
+  const prepared: string[] = [];
+  for (const line of lines) {
+    const previous = prepared.at(-1);
+    if (dated && previous && !resumeBulletMarker.test(previous) && !resumeActionStart.test(previous) &&
+        /^(?:[A-Za-z]{3,9}\.?\s+\d{4}|present|current|ongoing|now)$/i.test(line) && !roleDateRange.test(previous)) {
+      const combined = previous + " " + line;
+      if (roleDateRange.test(combined)) {
+        prepared[prepared.length - 1] = normalizeRoleDates(combined);
+        continue;
+      }
+    }
+    prepared.push(dated && !resumeBulletMarker.test(line) && !resumeActionStart.test(line) ? normalizeRoleDates(line) : line);
+  }
   const sourceLines = ["Experience", "Work Experience", "Projects"].includes(section)
-    ? lines.flatMap((line) => line.split(inlineBullet)) : lines;
+    ? prepared.flatMap((line) => line.split(inlineBullet)) : prepared;
   const paragraphs: string[] = [];
   let previous = "";
   let blank = false;
@@ -107,7 +128,8 @@ function normalizeParagraphs(lines: string[], section: string): string {
     const contact = (section === "Resume" || section === "Summary") && isContactRow(text);
     let nextIndex = index + 1;
     while (nextIndex < sourceLines.length && !sourceLines[nextIndex]) nextIndex++;
-    const entryBoundary = !marker && (text !== line || supplementaryEntry(text, section) ||
+    const entryBoundary = !marker && (section === "Skills" || text !== line || supplementaryEntry(text, section) ||
+      resumeUrls(text).some((part) => text === part.text) ||
       resumeEntryBoundary(text, sourceLines[nextIndex], section));
     const newBullet = marker || (!entryBoundary && resumeActionStart.test(text) &&
       (/[.!?][”"')\]]*$/.test(previous) || (hasEntries && (afterEntryBoundary || paragraphs.length === 0))));
@@ -156,22 +178,31 @@ function chunkText(content: string, overlap: number): string[] {
   return chunks;
 }
 
+function sectionHeading(line: string) {
+  return headings.get(line.split(":", 1)[0].trim().toLowerCase().replace(/[-‐‑–]+/g, " ").replace(/\s+/g, " "));
+}
+
 export function chunkResume(text: string): ResumeChunk[] {
   const lines = text.normalize("NFC")
     .replace(/\r\n?/g, "\n")
     .replace(/\u00ad *\n */g, "")
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f\u00ad]/g, "")
     .split("\n")
-    .map((line) => line.replace(/[^\S\n]+/g, " ").trim())
-    .filter((line) => !durationBadge.test(line));
+    .flatMap((line) => {
+      if (!line.trim()) return [""];
+      const clean = cleanResumeLine(line.replace(/[^\S\n\t]+/g, " "));
+      return clean ? [clean] : [];
+    });
 
   const sections: { name: string; lines: string[] }[] = [{ name: "Resume", lines: [] }];
   let section = sections[0];
-  for (const line of lines) {
+  for (const raw of lines) {
+    const line = raw.replace(/\s*\t\s*/g, section.name === "Skills" ? " | " : " ");
     const separator = line.indexOf(":");
-    const label = separator < 0 ? line : line.slice(0, separator).trim();
-    const name = headings.get(label.toLowerCase().replace(/[-‐‑–]+/g, " ").replace(/\s+/g, " "));
-    if (name) {
+    const name = sectionHeading(raw);
+    if (name && name === section.name) {
+      if (separator >= 0) section.lines.push(line.slice(separator + 1).trim());
+    } else if (name) {
       section = { name, lines: separator < 0 ? [] : [line.slice(separator + 1).trim()] };
       sections.push(section);
     } else {
@@ -206,6 +237,33 @@ export function unheadedSummary(chunks: ResumeChunk[]) {
   return undefined;
 }
 
+function attachProjectLinks(text: string, urls: string[]) {
+  const lines = text.split("\n");
+  let section = "Resume";
+  const titles = lines.flatMap((line, index) => {
+    section = sectionHeading(line) ?? section;
+    const label = line.replace(/\s+/g, " ").trim();
+    return section === "Projects" && !sectionHeading(line) && resumeEntryHeading(label, lines[index + 1]?.trim(), section)
+      ? [{ index, label }] : [];
+  });
+  const attachments = new Map<number, string[]>();
+  const printed = new Set(resumeUrls(text).map(({ url }) => url));
+  for (const url of urls) {
+    if (printed.has(url)) continue;
+    const parsed = URL.parse(url);
+    if (!parsed) continue;
+    const domain = parsed.hostname.replace(/^www\./i, "").split(".").slice(0, -1).join("-");
+    const projectPath = parsed.pathname.split("/").filter(Boolean).at(-1) ?? "";
+    const tokens = [domain, projectPath].flatMap((value) => value.toLowerCase().split(/[^a-z0-9]+/)).filter((value) =>
+      value.length >= 4 && !/^(?:github|gitlab|linkedin|example|vercel|netlify|live|demo|projects?|home|index|website|source)$/.test(value));
+    const matching = titles.filter(({ label }) => label.toLowerCase().split(/[^a-z0-9]+/).some((part) => tokens.includes(part)));
+    if (matching.length !== 1) continue;
+    const { index } = matching[0];
+    attachments.set(index, [...(attachments.get(index) ?? []), url]);
+  }
+  return lines.flatMap((line, index) => [line, ...new Set(attachments.get(index))]).join("\n");
+}
+
 export async function parseResume(buffer: Buffer): Promise<ResumeChunk[]> {
   if (!buffer.subarray(0, 1024).includes("%PDF-")) {
     throw new HttpError(422, "This file does not contain a valid PDF.");
@@ -214,26 +272,35 @@ export async function parseResume(buffer: Buffer): Promise<ResumeChunk[]> {
   const parser = new PDFParse({ data: buffer, isEvalSupported: false, verbosity: 0 });
   let text: string;
   try {
-    const extracted = await parser.getText({ first: maxPages, pageJoiner: "" });
+    const extracted = await parser.getText({ first: maxPages, pageJoiner: "", parseHyperlinks: true, cellThreshold: 75 });
     if (extracted.total > maxPages) {
       throw new HttpError(422, "Use a resume PDF with 15 pages or fewer.");
     }
     text = extracted.pages.map((page) => page.text).join("\n\n").trim();
-    const header = text.split("\n").slice(0, 12).find(isContactRow);
+    text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+(?:\([^\s)]*\)[^\s)]*)?)\)/gi,
+      (_match, label: string, target: string) => {
+        if (!resumeUrls(target).length) return label;
+        if (resumeUrls(label).some(({ url }) => url === URL.parse(target)?.href) || /^(?:l\s*i\s*n\s*k\s*e\s*d\s*i\s*n|g\s*i\s*t\s*h\s*u\s*b|demo|live demo|repository|source code|website|link)$/i.test(label.trim())) {
+          return resumeUrls(label).length ? label : target;
+        }
+        return label + " | " + target;
+      });
+    const annotations = await parser.getInfo({ first: maxPages, parsePageInfo: true }).catch(() => undefined);
+    const header = text.split("\n").slice(0, 12).find((line) => isContactRow(cleanResumeLine(line)));
     if (header && (linkedinLabel.test(header) || githubLabel.test(header))) {
       // Some PDFs print spaced social labels and store the destinations only as annotations.
-      const firstPage = await parser.getInfo({ first: 1, parsePageInfo: true }).catch(() => undefined);
-      const profiles = firstPage?.pages.find(({ pageNumber }) => pageNumber === 1)?.links ?? [];
+      const profiles = annotations?.pages.find(({ pageNumber }) => pageNumber === 1)?.links ?? [];
       const urls = profiles.flatMap(({ url }) => {
         const parsed = URL.parse(url);
         if (parsed?.protocol !== "https:" && parsed?.protocol !== "http:") return [];
         if (parsed.username || parsed.password || parsed.pathname === "/") return [];
         const host = parsed.hostname.replace(/^www\./, "");
         const printed = host === "linkedin.com" ? linkedinLabel : host === "github.com" ? githubLabel : null;
-        return printed?.test(header) && !header.includes(parsed.href) ? [parsed.href] : [];
+        return printed?.test(header) && !resumeUrls(header).some(({ url }) => URL.parse(url ?? "")?.hostname.replace(/^www\./, "") === host) ? [parsed.href] : [];
       });
       if (urls.length) text = text.replace(header, (line) => line + " | " + [...new Set(urls)].join(" | "));
     }
+    text = attachProjectLinks(text, distinctUrls(annotations?.pages.flatMap(({ links }) => links.map(({ url }) => url)).join("\n") ?? ""));
   } catch (error) {
     if (error instanceof HttpError) throw error;
     if (error instanceof PasswordException) {

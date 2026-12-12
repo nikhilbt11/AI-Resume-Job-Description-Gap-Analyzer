@@ -1,3 +1,5 @@
+export type ScanMode = "job_match" | "general";
+
 export type ResumeChunk = { id: string; section: string; content: string };
 
 export type JdSummary = {
@@ -21,11 +23,12 @@ export type MissingKeyword = {
   coverage: "Missing" | "Weak";
 };
 
-export type AtsPillarId = "hardSkills" | "experienceProof" | "roleFit" | "titleMatch" | "impact" | "hygiene";
+export type AtsPillarId = "hardSkills" | "experienceProof" | "roleFit" | "titleMatch" | "impact" | "hygiene" | "actionVerbs" | "skillsOrganization" | "roleDensity";
 export type AtsPillar = { id: AtsPillarId; label: string; weight: number; score: number; detail: string };
 export type AtsHygieneCheck = { label: string; status: "pass" | "warn"; detail: string };
 export type AtsAudit = {
   totalScore: number;
+  numericImpactMetrics?: number;
   pillars: AtsPillar[];
   hygieneChecks: AtsHygieneCheck[];
   knockoutAlerts: string[];
@@ -35,6 +38,7 @@ export type AtsAudit = {
 
 export type TailorRequest = {
   scanId: string;
+  mode?: ScanMode;
   chunks: ResumeChunk[];
   jdSummary: JdSummary;
   missingKeywords: MissingKeyword[];
@@ -63,7 +67,7 @@ export type TailoredResumeResult = {
   contactInfo: { name: string; email: string; phone: string; location: string; links: string[] };
   summary: TailoredText;
   experience: { id: string; role: string; company: string; duration: string; bullets: TailoredBullet[] }[];
-  projects: { id: string; name: string; techStack: string[]; bullets: TailoredBullet[] }[];
+  projects: { id: string; name: string; techStack: string[]; links?: string[]; bullets: TailoredBullet[] }[];
   skills: {
     originalCategories: { category: string; items: string[] }[];
     suggestedAdditions: string[];

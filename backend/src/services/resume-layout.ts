@@ -1,4 +1,6 @@
 import type { FinalResumePayload, ResumeSection, ResumeStyleConfig } from "../../contracts/resume-export.js";
+import { cleanResumeLine, resumeUrls, type ContactPart } from "./resume-hygiene.ts";
+export type { ContactPart } from "./resume-hygiene.ts";
 
 export const sectionLabels: Record<ResumeSection, string> = {
   summary: "Summary", skills: "Skills", experience: "Experience", projects: "Projects",
@@ -32,8 +34,6 @@ export function visibleSections(config?: ResumeStyleConfig) {
   return sectionOrder.filter((section) => !hiddenSections.includes(section));
 }
 
-export type ContactPart = { text: string; url?: string };
-
 export function profileKind(value: string) {
   if (/\bl\s*i\s*n\s*k\s*e\s*d\s*i\s*n\b/iu.test(value)) return "LinkedIn";
   if (/\bg\s*i\s*t\s*h\s*u\s*b\b/iu.test(value)) return "GitHub";
@@ -45,16 +45,14 @@ export function contactParts(contact: FinalResumePayload["contactInfo"]): Contac
   return [...basic, ...contact.links.flatMap((link) => {
     const value = link.trim();
     if (!value) return [];
-    const candidate = /^[a-z\d.-]+\.[a-z]{2,}\//i.test(value) ? "https://" + value : value;
-    const parsed = URL.parse(candidate);
-    const url = parsed && /^https?:$/.test(parsed.protocol) && !parsed.username && !parsed.password ? parsed.href : undefined;
-    return [{ text: profileKind(value) ?? value, url }];
+    const parts = resumeUrls(value);
+    return parts.length ? parts : [{ text: value }];
   })];
 }
 
 export function cleanBullet(value: string) {
   const text = value.trim().replace(/^(?:(?:[•●▪◦‣]\s*|[-*]\s+|\d{1,3}[.)]\s+))+/u, "").trim();
-  return /^\d+\s*(?:days?|months?)$/i.test(text) ? "" : text;
+  return cleanResumeLine(text);
 }
 
 export function cleanExtra(key: typeof extras[number][0], value: string) {
@@ -106,8 +104,8 @@ export function resumeValidationError(value: unknown): string | undefined {
     text(role) && text(company) && text(duration) && lines(bullets))) {
     return "Experience entries must contain role, company, duration, and a bullets array.";
   }
-  if (!entries(value.projects, ({ name: project, duration, techStack, bullets, ...extra }) => Object.keys(extra).length === 0 &&
-    text(project) && (duration === undefined || text(duration)) && lines(techStack, 120, 500) && lines(bullets))) {
+  if (!entries(value.projects, ({ name: project, duration, techStack, links: projectLinks, bullets, ...extra }) => Object.keys(extra).length === 0 &&
+    text(project) && (duration === undefined || text(duration)) && lines(techStack, 120, 500) && (projectLinks === undefined || lines(projectLinks, 24, 2048)) && lines(bullets))) {
     return "Project entries must contain a name, a techStack array, a bullets array, and an optional duration.";
   }
   if (!entries(value.skills, ({ category, items, ...extra }) => Object.keys(extra).length === 0 && text(category) && lines(items, 200, 500))) {

@@ -30,6 +30,9 @@ function validate(body: unknown): asserts body is TailorRequest {
   if (!isRecord(body) || typeof body.scanId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.scanId)) {
     throw new HttpError(400, "scanId must be the UUID returned by analysis.");
   }
+  if (body.mode !== undefined && body.mode !== "job_match" && body.mode !== "general") {
+    throw new HttpError(400, "Choose job_match or general as the scan mode.");
+  }
   if (!Array.isArray(body.chunks) || !body.chunks.length || !records(body.chunks, 64, ({ id, section, content }) =>
     text(id, 40) && text(section, 80) && text(content, 850))) {
     throw new HttpError(400, "chunks must contain the original resume chunks with id, section and content.");
@@ -89,10 +92,10 @@ export function createTailorRouter(scans: ScanRegistry, quota: GuestQuota, gemin
       if ("guestId" in owner) finishGuest = quota.reserveTailor(owner.guestId, request.ip, body.scanId);
       const tailored = await tailor(body, baselineAudit, roleTitle, controller.signal);
       controller.signal.throwIfAborted();
-      const { scanId, chunks, jdSummary, matchedKeywords, missingKeywords } = body;
+      const { scanId, chunks, jdSummary, matchedKeywords, missingKeywords, mode } = body;
       const data = userId && account
         ? await saveScan(userId, {
-          scanId, chunks, jdSummary, matchedKeywords, missingKeywords, roleTitle, baselineScore: baselineAudit.totalScore, baselineAudit,
+          scanId, mode, chunks, jdSummary, matchedKeywords, missingKeywords, roleTitle, baselineScore: baselineAudit.totalScore, baselineAudit,
         }, account.jdText, account.companyOrTag, tailored, bypass)
         : tailored;
       completed = true;

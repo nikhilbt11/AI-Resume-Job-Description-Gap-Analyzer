@@ -21,7 +21,9 @@ function MissingGroup({ title, keywords }: { title: string; keywords: MissingKey
 
 export function AnalysisResults({ result }: { result: AnalysisResult }) {
   const { baselineScore, baselineAudit, matchedKeywords, missingKeywords, chunks } = result;
-  const scoreLabel = baselineScore >= 75 ? "Strong alignment" : baselineScore >= 50 ? "Moderate alignment" : "Significant gaps";
+  const general = result.mode === "general";
+  const scoreLabel = baselineScore >= 75 ? (general ? "Strong readiness" : "Strong alignment")
+    : baselineScore >= 50 ? (general ? "Room to improve" : "Moderate alignment") : "Significant gaps";
   const sections = new Map<string, AnalysisResult["chunks"]>();
   for (const chunk of chunks) {
     const group = sections.get(chunk.section) ?? [];
@@ -36,7 +38,7 @@ export function AnalysisResults({ result }: { result: AnalysisResult }) {
           {baselineScore}<span> / 100</span>
         </div>
         <div className="grow">
-          <h3 className="text-sm font-bold">Baseline ATS Score</h3>
+          <h3 className="text-sm font-bold">{general ? "Baseline ATS Readiness" : "Baseline ATS Score"}</h3>
           <meter className="score-meter" min={0} max={100} value={baselineScore} aria-label="Baseline ATS score" />
           <p className="text-xs font-semibold">{scoreLabel}</p>
         </div>
@@ -52,6 +54,10 @@ export function AnalysisResults({ result }: { result: AnalysisResult }) {
                 <strong>{score}<small> / 100</small></strong>
                 <meter min={0} max={100} value={score} aria-label={label + " score"} />
                 <p>{detail}</p>
+                {general && id === "impact" && baselineAudit.numericImpactMetrics === 0 && (
+                  <p className="impact-tip"><strong>Tip:</strong> Use the Live Studio Editor to add your real metrics
+                    (e.g., API latency reduction %, user scale, or modules delivered) to push your ATS score above 90%.</p>
+                )}
               </li>
             ))}
           </ul>
@@ -70,7 +76,7 @@ export function AnalysisResults({ result }: { result: AnalysisResult }) {
       </>}
 
       <section>
-        <h3 className="result-heading">Matched Keywords</h3>
+        <h3 className="result-heading">{general ? "Supported Role Keywords" : "Matched Keywords"}</h3>
         {matchedKeywords.length ? (
           <ul className="flex flex-wrap gap-2">
             {matchedKeywords.map(({ keyword, matchedSection, chunkId, similarity, matchType }) => {
@@ -100,12 +106,13 @@ export function AnalysisResults({ result }: { result: AnalysisResult }) {
       </section>
 
       <section>
-        <h3 className="result-heading">Missing Keywords</h3>
+        <h3 className="result-heading">{general ? "Role Benchmark Opportunities" : "Missing Keywords"}</h3>
         <div className="grid gap-3">
-          <MissingGroup title={baselineAudit ? "Missing Must-Have Keywords (Knockout Risks)" : "High Priority"}
+          {!general && <MissingGroup title={baselineAudit ? "Missing Must-Have Keywords (Knockout Risks)" : "High Priority"}
             keywords={baselineAudit ? baselineAudit.knockoutAlerts.map((keyword) => ({ keyword, priority: "High", coverage: "Missing" }))
-              : missingKeywords.filter(({ priority }) => priority === "High")} />
-          <MissingGroup title="Nice-to-Have Keywords" keywords={missingKeywords.filter(({ priority }) => priority === "Nice to Have")} />
+              : missingKeywords.filter(({ priority }) => priority === "High")} />}
+          <MissingGroup title={general ? "Use these terms only when your experience supports them" : "Nice-to-Have Keywords"}
+            keywords={missingKeywords.filter(({ priority }) => priority === "Nice to Have")} />
         </div>
       </section>
 

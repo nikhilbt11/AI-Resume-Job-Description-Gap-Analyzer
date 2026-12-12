@@ -242,6 +242,9 @@ function PaperProjects({ items, onChange }: {
         <p className="resume-detail"><strong>Tech Stack: </strong><Inline label={label + " tech stack"}
           value={project.techStack.join(", ")} limit={4000}
           onChange={(text) => update({ techStack: text.split(",").map((item) => item.trim().slice(0, 500)).filter(Boolean).slice(0, 120) })} /></p>
+        <p className="resume-detail"><strong>Links: </strong><Inline label={label + " links"}
+          value={project.links?.join(" | ") ?? ""} limit={10_000}
+          onChange={(text) => update({ links: text.split("|").map((link) => link.trim()).filter(Boolean) })} /></p>
         <TextEntries items={project.bullets} itemLabel={label + " bullet"} action="+ Add Bullet" bullets onChange={(bullets) => update({ bullets })} />
       </div>;
     })}
