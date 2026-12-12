@@ -61,7 +61,7 @@ export function createAuthRouter(auth: Auth, bypass: boolean, frontendOrigins: s
   const router = Router();
   const google = googleClientId ? new OAuth2Client(googleClientId, process.env.GOOGLE_CLIENT_SECRET?.trim(), googleRedirectUri) : undefined;
   const cookieOptions: CookieOptions = {
-    httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/api/auth",
+    httpOnly: true, sameSite: "none", secure: process.env.NODE_ENV === "production", path: "/api/auth",
   };
   function profile(user: Pick<UserData, "name" | "email" | "credits" | "avatarUrl" | "freeTrialCapped" | "googleId"> & { _id: { toString(): string } }): AccountUser {
     return { id: user._id.toString(), name: user.name, email: user.email, credits: user.credits,
