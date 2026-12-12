@@ -9,12 +9,14 @@ Current flow
     PDF file, job description, analysis, and reviewed resume draft in React state
     Live paper preview reads the finalized resume payload
     Guest UUID in browser storage
-    Account bearer token in browser session storage
+    15-minute access token and account profile in local storage
+    30-day HttpOnly refresh cookie on the frontend origin
              |
              | GET /api/health, POST /api/guest/session
              | POST /api/analyze (multipart upload and progress)
              | POST /api/tailor (original scan payload)
-             | /api/auth/* and /api/scans/* (accounts and saved reviews)
+             | /api/auth/* via a same-origin Next.js rewrite
+             | /api/scans/* (saved scans and reviews)
              | POST /api/export/pdf or /api/export/docx (finalized draft)
              v
   Express API (TypeScript)
@@ -60,7 +62,7 @@ backend/
     database.ts            MongoDB connection and index readiness
     middleware/            Bearer JWT validation
     models/                User, Scan, and Transaction schemas
-    routes/auth.route.ts      Account registration, sign-in, and profile
+    routes/auth.route.ts      Google sign-in, session refresh, logout, and profile
     routes/scans.route.ts     Private history and review drafts
     config/pricing.ts         Server-owned INR credit packs
     routes/payment.route.ts   Orders, confirmation, raw webhook, and billing history
@@ -98,7 +100,9 @@ JSON responses use the envelope `{ success: boolean, message: string, data?: unk
 | Implemented | `POST /api/analyze` | Multipart fields `resume` (PDF up to 5 MB), `jdText` (50–20,000 trimmed characters), and `guestId` (v4 UUID) or account bearer token | Scan ID, role title, 0–100 baseline score, keyword evidence and gaps, resume chunks, and JD summary |
 | Implemented | `POST /api/tailor` | JSON with the original `scanId`, `chunks`, `jdSummary`, `matchedKeywords`, and `missingKeywords` | Structured resume, evidence, projected score, and optional saved scan ID and live credits |
 | Retired | `POST /api/auth/register` or `POST /api/auth/login` | Legacy endpoints | `410 Gone` with Google sign-in guidance |
-| Implemented | `POST /api/auth/google` | JSON Google ID token, plus an existing ResumeGap bearer token for session-based linking | Bearer token, wallet balance, and profile avatar when available |
+| Implemented | `POST /api/auth/google` | JSON Google ID token, plus an existing ResumeGap bearer token for session-based linking | 15-minute access token and profile, with a 30-day refresh cookie |
+| Implemented | `POST /api/auth/refresh` | `rg_refresh_token` cookie | Fresh access token and current profile and credits |
+| Implemented | `POST /api/auth/logout` | `rg_refresh_token` cookie when available | Revokes the refresh session and clears its cookie |
 | Implemented | `GET /api/auth/me` | Account bearer token | User profile and live credit balance |
 | Implemented | `GET /api/scans` | Account bearer token | Owner's completed scans, newest first |
 | Implemented | `GET /api/scans/:id` | Account bearer token | Full analysis, tailored resume, and saved review |

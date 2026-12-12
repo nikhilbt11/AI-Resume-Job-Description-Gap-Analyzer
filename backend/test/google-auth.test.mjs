@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { test } from "node:test";
 import mongoose from "mongoose";
+import jwt from "jsonwebtoken";
 import { createApp } from "../dist/app.js";
 import { connectDatabase } from "../dist/database.js";
 import { User } from "../dist/models/user.model.js";
@@ -33,18 +34,20 @@ test("Google verifies signed credentials, links the existing wallet, and respect
   await once(server, "listening");
   const base = "http://127.0.0.1:" + server.address().port + "/api/auth/";
   const device = randomUUID();
-  async function call(route, data, { expected = 200, token, ip = "192.0.2.21" } = {}) {
+  async function call(route, data, { expected = 200, token, cookie, onResponse, ip = "192.0.2.21" } = {}) {
     const response = await fetch(base + route, {
       method: data ? "POST" : "GET",
       headers: {
-        "X-Forwarded-For": ip, "X-Device-Id": device,
+        "X-Forwarded-For": ip, "X-Device-Id": device, Origin: "http://localhost:3000",
         ...(data ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: "Bearer " + token } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
       },
       body: data ? JSON.stringify(data) : undefined,
     });
     const body = await response.json();
     assert.equal(response.status, expected, route + " " + body.message);
+    onResponse?.(response);
     return body;
   }
 
@@ -67,13 +70,55 @@ test("Google verifies signed credentials, links the existing wallet, and respect
   assert.equal((await call("google", { idToken: existingToken })).data.user.id, existing.id);
   await call("google", { idToken: signed("olduser@gmail.com", "other-sub") }, { expected: 409 });
 
-  const { data: newcomer } = await call("google", { idToken: signed("newuser@gmail.com", "new-sub") }, { expected: 201 });
+  const newCredential = signed("newuser@gmail.com", "new-sub");
+  let refreshCookie;
+  const { data: newcomer } = await call("google", { idToken: newCredential }, {
+    expected: 201,
+    onResponse(response) {
+      const header = response.headers.get("set-cookie");
+      assert.match(header, /^rg_refresh_token=/);
+      assert.match(header, /; Max-Age=2592000;/);
+      assert.match(header, /; Path=\/api\/auth;/);
+      assert.match(header, /; HttpOnly;/);
+      assert.match(header, /; SameSite=Lax$/);
+      assert.equal(response.headers.get("access-control-allow-credentials"), "true");
+      assert.equal(response.headers.get("access-control-allow-origin"), "http://localhost:3000");
+      refreshCookie = header.split(";")[0];
+    },
+  });
   assert.equal(newcomer.user.credits, 3);
   const newRecord = await User.findById(newcomer.user.id).select("+googleId").lean();
   assert.equal(newRecord.authProvider, "google");
   assert.equal(newRecord.passwordHash, undefined);
   assert.equal(newRecord.googleId, "new-sub");
   assert.equal((await call("me", undefined, { token: newcomer.token })).data.avatarUrl, picture);
+  const refreshToken = refreshCookie.split("=")[1];
+  const accessClaims = jwt.decode(newcomer.token);
+  const refreshClaims = jwt.decode(refreshToken);
+  assert.equal(accessClaims.exp - accessClaims.iat, 900);
+  assert.equal(refreshClaims.exp - refreshClaims.iat, 2_592_000);
+  await call("refresh", {}, { expected: 401 });
+  await call("refresh", {}, { cookie: "rg_refresh_token=invalid", expected: 401 });
+  await call("refresh", {}, { cookie: "rg_refresh_token=" + newcomer.token, expected: 401 });
+  await call("me", undefined, { token: refreshToken, expected: 401 });
+  const expired = jwt.sign({ ...refreshClaims, exp: refreshClaims.iat - 1 }, jwtSecret);
+  await call("refresh", {}, { cookie: "rg_refresh_token=" + expired, expected: 401 });
+  await User.updateOne({ _id: newcomer.user.id }, { $set: { credits: 8, name: "Updated Profile" } });
+  const { data: refreshed } = await call("refresh", {}, { cookie: refreshCookie });
+  assert.notEqual(refreshed.token, newcomer.token);
+  assert.equal(refreshed.user.credits, 8);
+  assert.equal(refreshed.user.name, "Updated Profile");
+  assert.equal((await call("me", undefined, { token: refreshed.token })).data.credits, 8);
+  let otherCookie;
+  await call("google", { idToken: newCredential }, {
+    onResponse(response) { otherCookie = response.headers.get("set-cookie").split(";")[0]; },
+  });
+  await call("logout", {}, { cookie: refreshCookie, onResponse(response) {
+    assert.match(response.headers.get("set-cookie"), /^rg_refresh_token=; Path=\/api\/auth; Expires=Thu, 01 Jan 1970/);
+  } });
+  await call("refresh", {}, { cookie: refreshCookie, expected: 401 });
+  await call("refresh", {}, { cookie: otherCookie });
+  await call("logout", {});
 
   const { data: capped } = await call("google", { idToken: signed("capped@gmail.com", "capped-sub") },
     { expected: 201, ip: "192.0.2.22" });

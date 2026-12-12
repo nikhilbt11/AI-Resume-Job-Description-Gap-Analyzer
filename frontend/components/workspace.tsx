@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ScanMode } from "../../shared/tailor.js";
 import type { AccountSession, SavedScan, TailorCompletion } from "../../shared/account.js";
-import { currentUser, freeTrialLimitMessage, sessionKey } from "../lib/account";
+import { freeTrialLimitMessage, logout, restoreSession } from "../lib/account";
+import { readSession, sameLogin, subscribeToSession, writeSession } from "../lib/account-session";
 import { ApiError, checkGuest, checkHealth, errorMessage, submitAnalysis, type GuestSession } from "../lib/api";
 import type { AnalysisResult, AnalysisStage } from "../lib/analysis";
 import {
-  loadActiveScan, readBrowserValue, readGuestWorkspace, readScanTab, rememberActiveScan, rememberScanTab,
-  setScanUrl, writeBrowserValue, writeGuestWorkspace, type GuestWorkspace,
+  loadActiveScan, readGuestWorkspace, readScanTab, rememberActiveScan, rememberScanTab,
+  setScanUrl, writeGuestWorkspace, type GuestWorkspace,
 } from "../lib/workspace-session";
 import { AuthPanel, HistoryPanel } from "./account-panels";
 import { BrandMark } from "./brand";
@@ -49,6 +50,8 @@ export function Workspace() {
   const [confirmation, setConfirmation] = useState("");
   const [result, setResult] = useState<AnalysisResult | null>(null);
   const [account, setAccount] = useState<AccountSession | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
   const [restoring, setRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState("");
   const [restoreAttempt, setRestoreAttempt] = useState(0);
@@ -58,6 +61,7 @@ export function Workspace() {
   const [view, setView] = useState(0);
   const [inputsCollapsed, setInputsCollapsed] = useState(false);
   const [guestStart, setGuestStart] = useState<GuestWorkspace>();
+  const accountRef = useRef<AccountSession | null>(null);
   const guestWorkspace = useRef<GuestWorkspace | null>(null);
   const activeRestore = useRef<AbortController | null>(null);
   const afterSignIn = useRef<"credits" | null>(null);
@@ -93,6 +97,35 @@ export function Workspace() {
     setInputsCollapsed(false);
   }, []);
 
+  const applyAccount = useCallback((next: AccountSession | null) => {
+    accountRef.current = next;
+    setAccount(next);
+  }, []);
+
+  useEffect(() => subscribeToSession(() => {
+    const previous = accountRef.current;
+    const next = readSession();
+    if (!previous && activeRestore.current) return;
+    applyAccount(next);
+    if (previous?.user.id === next?.user.id) return;
+    activeRestore.current?.abort();
+    resetResult();
+    guestWorkspace.current = null;
+    writeGuestWorkspace(null);
+    if (previous) {
+      setScanUrl(null);
+      setFile(null);
+      setDescription("");
+    }
+    setConfirmation("");
+    setRestoreError("");
+    setSignOutError("");
+    setGuest("checking");
+    setDialog(null);
+    setRestoring(!!next);
+    if (next) setRestoreAttempt((attempt) => attempt + 1);
+  }), [applyAccount, resetResult]);
+
   const showSavedScan = useCallback((scan: SavedScan, userId: string) => {
     resetResult();
     setFile(null);
@@ -117,12 +150,10 @@ export function Workspace() {
     activeRestore.current = controller;
     async function restore() {
       try {
-        const token = readBrowserValue("sessionStorage", sessionKey);
-        if (token) {
-          const user = await currentUser(token, controller.signal);
-          if (controller.signal.aborted) return;
-          const session = { token, user };
-          setAccount(session);
+        const session = await restoreSession(controller.signal);
+        if (controller.signal.aborted) return;
+        applyAccount(session);
+        if (session) {
           await restoreSavedScan(session, controller.signal);
         } else {
           const guest = readGuestWorkspace();
@@ -135,12 +166,7 @@ export function Workspace() {
         }
       } catch (failure) {
         if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && failure.status === 401) {
-          writeBrowserValue("sessionStorage", sessionKey, null);
-          setAccount(null);
-        } else {
-          setRestoreError(errorMessage(failure, "The previous workspace could not be restored."));
-        }
+        setRestoreError(errorMessage(failure, "The previous workspace could not be restored."));
       } finally {
         if (activeRestore.current === controller) activeRestore.current = null;
         if (!controller.signal.aborted) setRestoring(false);
@@ -148,7 +174,7 @@ export function Workspace() {
     }
     void restore();
     return () => controller.abort();
-  }, [restoreSavedScan, restoreAttempt]);
+  }, [applyAccount, restoreSavedScan, restoreAttempt]);
 
   const token = account?.token;
 
@@ -222,14 +248,14 @@ export function Workspace() {
   else if (ready) actionHint = "Your resume text and job description are sent to Gemini for analysis.";
 
   function signIn(next: AccountSession) {
-    writeBrowserValue("sessionStorage", sessionKey, next.token);
     const changed = next.user.id !== account?.user.id;
+    applyAccount(next);
+    writeSession(next);
     if (changed) {
       resetResult();
       guestWorkspace.current = null;
       writeGuestWorkspace(null);
     }
-    setAccount(next);
     setRestoreError("");
     if (changed && afterSignIn.current !== "credits") {
       setRestoring(true);
@@ -239,22 +265,18 @@ export function Workspace() {
     afterSignIn.current = null;
   }
 
-  const signOut = useCallback(() => {
-    activeRestore.current?.abort();
-    writeBrowserValue("sessionStorage", sessionKey, null);
-    guestWorkspace.current = null;
-    writeGuestWorkspace(null);
-    setScanUrl(null);
-    resetResult();
-    setRestoring(false);
-    setRestoreError("");
-    setAccount(null);
-    setFile(null);
-    setDescription("");
-    setConfirmation("");
-    setGuest("checking");
-    setDialog(null);
-  }, [resetResult]);
+  async function signOut() {
+    if (!token || signingOut) return;
+    setSigningOut(true);
+    setSignOutError("");
+    try {
+      await logout(token);
+    } catch (failure) {
+      setSignOutError(errorMessage(failure, "Could not sign out. Try again."));
+    } finally {
+      setSigningOut(false);
+    }
+  }
 
   function startNewScan() {
     activeRestore.current?.abort();
@@ -276,8 +298,11 @@ export function Workspace() {
   }
 
   const updateCredits = useCallback((credits: number) => {
-    setAccount((current) => current && { ...current, user: { ...current.user, credits } });
-  }, []);
+    const current = readSession();
+    if (token && current && sameLogin(token, current.token) && current.user.credits !== credits) {
+      writeSession({ ...current, user: { ...current.user, credits } });
+    }
+  }, [token]);
 
   function confirmPurchase(credits: number, added: number) {
     updateCredits(credits);
@@ -291,9 +316,6 @@ export function Workspace() {
       guestPrompted.current = true;
       setDialog("auth");
       setGuestRefresh((count) => count + 1);
-    } else if (failure.status === 401 && account) {
-      signOut();
-      setDialog("auth");
     } else if (failure.code === "INSUFFICIENT_CREDITS" && account) {
       updateCredits(0);
       setDialog("credits");
@@ -372,13 +394,12 @@ export function Workspace() {
     <div className="flex min-h-screen flex-col" ref={shell}>
       <header className="site-header" ref={header}>
         <div className="site-width nav-inner">
-          <a href="#workspace" className="brand" aria-label="ResumeGap workspace">
+          <a href="/" className="brand" aria-label="ResumeGap home">
             <BrandMark />
             <span>ResumeGap</span>
             <span className="engine-pill">AI ATS Engine</span>
           </a>
           <nav className="site-navigation" aria-label="Product navigation">
-            <a href="#workspace">Workspace</a>
             <a href="#how-it-works" onClick={() => { if (engineering.current) engineering.current.open = true; }}>How It Works</a>
             <button type="button" onClick={() => setDialog("credits")}>Pricing</button>
           </nav>
@@ -404,7 +425,10 @@ export function Workspace() {
                     {account.user.needsGoogleLink && (
                       <button type="button" className="text-action block mb-2" onClick={() => setDialog("auth")}>Link Google account</button>
                     )}
-                    <button type="button" className="text-action" onClick={signOut}>Logout</button>
+                    <button type="button" className="text-action" disabled={signingOut} onClick={signOut}>
+                      {signingOut ? "Signing out…" : "Logout"}
+                    </button>
+                    {signOutError && <p role="alert">{signOutError}</p>}
                   </div>
                 </details>
               </>
@@ -423,7 +447,7 @@ export function Workspace() {
         </div>
       </header>
 
-      <main className="site-width grow" id="workspace">
+      <main className="site-width grow">
         <section className="intro hero-strip" data-compact={!!result} aria-labelledby="workspace-title">
           <h1 id="workspace-title">{result ? "Resume workspace" : "Tailor your resume to the role."}</h1>
           {!result && <>
@@ -568,9 +592,9 @@ export function Workspace() {
       <footer className="site-footer">
         <div className="site-width">
           <div className="footer-columns">
-            <div><a href="#workspace" className="brand"><BrandMark /> ResumeGap</a><p>Analyze your resume against a specific role, review grounded edits, and export your application.</p></div>
+            <div><a href="/" className="brand"><BrandMark /> ResumeGap</a><p>Analyze your resume against a specific role, review grounded edits, and export your application.</p></div>
             <nav aria-label="Footer product links">
-              <h2>Product</h2><a href="#workspace">Gap Analyzer</a><button type="button" onClick={() => setDialog("credits")}>Pricing</button>
+              <h2>Product</h2><a href="/">Gap Analyzer</a><button type="button" onClick={() => setDialog("credits")}>Pricing</button>
               <a href="#how-it-works" onClick={() => { if (engineering.current) engineering.current.open = true; }}>How RAG Scoring Works</a>
             </nav>
             <div><h2>Technology</h2><p>Powered by Semantic Embeddings &amp; Grounded AI</p><p>Your resume is uploaded when you start a scan.</p></div>
@@ -600,7 +624,7 @@ export function Workspace() {
       )}
       {dialog === "history" && account && (
         <HistoryPanel token={account.token} onClose={() => setDialog(null)} onOpen={openScan}
-          onDeleted={(id) => { if (savedId === id) startNewScan(); }} onExpired={signOut} />
+          onDeleted={(id) => { if (savedId === id) startNewScan(); }} />
       )}
       {confirmation && (
         <div className="confirmation-toast">

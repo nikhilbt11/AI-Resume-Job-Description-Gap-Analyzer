@@ -1,13 +1,15 @@
 import { isAnalysisResult, isRecord, type AnalysisResult, type AnalysisStage } from "./analysis";
 import { cleanSuggestedSkills, isTailoredResumeResult } from "./tailor";
+import { isSession, readSession, sameLogin, writeSession } from "./account-session";
 import type { ScanMode, TailorRequest } from "../../shared/tailor.js";
-import type { TailorCompletion } from "../../shared/account.js";
+import type { AccountSession, TailorCompletion } from "../../shared/account.js";
 import type { FinalResumePayload, ResumeExportFormat } from "../../shared/resume-export.js";
 
 const apiUrl = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000").replace(/\/$/, "");
 const guestKey = "resume-gap.guest-id";
 const guestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const streamType = "application/x-ndjson";
+let refreshing: Promise<AccountSession | null> | undefined;
 
 export type GuestSession = { guestId: string; scansRemaining: 0 | 1; bypassLimit: boolean };
 
@@ -70,10 +72,67 @@ async function jsonData(response: Response): Promise<unknown> {
   return readData(await response.json(), response.status, Number(response.headers.get("Retry-After")) || undefined);
 }
 
+function authFailure() {
+  return new ApiError("Sign in to continue.", "AUTH_REQUIRED", 401);
+}
+
+export function refreshSession() {
+  if (!refreshing) {
+    const saved = readSession();
+    // Each caller can abort its own request without interrupting a refresh shared by other callers.
+    refreshing = withTimeout(new AbortController().signal, 10_000, async (signal) => {
+      const response = await fetch("/api/auth/refresh", { method: "POST", credentials: "include", cache: "no-store", signal });
+      const current = readSession();
+      if (current?.token !== saved?.token) return current;
+      if (response.status === 401) {
+        if (saved) writeSession(null);
+        return null;
+      }
+      const data = await jsonData(response);
+      if (!isSession(data)) throw new Error("Unexpected session refresh response.");
+      // The body read yields to other tabs. Respect any sign-in or sign-out that happened in the meantime.
+      const latest = readSession();
+      if (latest?.token !== saved?.token) return latest;
+      const next = latest && saved && latest.user.credits !== saved.user.credits && sameLogin(latest.token, data.token)
+        ? { ...data, user: { ...data.user, credits: latest.user.credits } }
+        : data;
+      writeSession(next);
+      return next;
+    }).finally(() => { refreshing = undefined; });
+  }
+  return refreshing;
+}
+
+async function apiFetch(path: string, init: RequestInit & { signal: AbortSignal }) {
+  const authRoute = path.startsWith("/api/auth/");
+  const url = authRoute ? path : apiUrl + path;
+  const options = { ...init, cache: "no-store" as const, ...(authRoute ? { credentials: "include" as const } : {}) };
+  const headers = new Headers(init.headers);
+  const bearer = headers.get("Authorization")?.match(/^Bearer (.+)$/i)?.[1];
+  if (!bearer || (authRoute && path !== "/api/auth/me")) return fetch(url, options);
+
+  const current = readSession();
+  if (!current || !sameLogin(bearer, current.token)) throw authFailure();
+  headers.set("Authorization", "Bearer " + current.token);
+  const response = await fetch(url, { ...options, headers });
+  if (response.status !== 401) return response;
+  void response.body?.cancel().catch(() => {});
+  init.signal.throwIfAborted();
+
+  const latest = readSession();
+  if (!latest || !sameLogin(current.token, latest.token)) throw authFailure();
+  const refreshed = latest.token === current.token ? await refreshSession() : latest;
+  init.signal.throwIfAborted();
+  const retry = readSession();
+  if (!refreshed || !retry || !sameLogin(current.token, retry.token)) throw authFailure();
+  headers.set("Authorization", "Bearer " + retry.token);
+  const retried = await fetch(url, { ...options, headers });
+  if (retried.status === 401 && readSession()?.token === retry.token) writeSession(null);
+  return retried;
+}
+
 export async function request(path: string, signal: AbortSignal, init?: RequestInit) {
-  return withTimeout(signal, 10_000, async (requestSignal) => jsonData(await fetch(apiUrl + path, {
-    ...init, signal: requestSignal, cache: "no-store",
-  })));
+  return withTimeout(signal, 10_000, async (requestSignal) => jsonData(await apiFetch(path, { ...init, signal: requestSignal })));
 }
 
 export async function checkHealth(signal: AbortSignal) {
@@ -143,12 +202,11 @@ export async function submitAnalysis(
   if ("guestId" in owner) form.set("guestId", owner.guestId);
 
   return withTimeout(signal, 100_000, async (requestSignal) => {
-    const response = await fetch(apiUrl + "/api/analyze", {
+    const response = await apiFetch("/api/analyze", {
       method: "POST",
       headers: { Accept: streamType, ...("token" in owner ? { Authorization: "Bearer " + owner.token } : {}) },
       body: form,
       signal: requestSignal,
-      cache: "no-store",
     });
     const data = response.ok && response.body && response.headers.get("Content-Type")?.includes(streamType)
       ? await readAnalysisStream(response.body, onStage)
@@ -161,12 +219,11 @@ export async function submitAnalysis(
 export function submitTailoring(input: TailorRequest, signal: AbortSignal, token?: string): Promise<TailorCompletion> {
   const { scanId, mode, chunks, jdSummary, missingKeywords, matchedKeywords } = input;
   return withTimeout(signal, 100_000, async (requestSignal) => {
-    const data = await jsonData(await fetch(apiUrl + "/api/tailor", {
+    const data = await jsonData(await apiFetch("/api/tailor", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
       body: JSON.stringify({ scanId, mode, chunks, jdSummary, missingKeywords, matchedKeywords }),
       signal: requestSignal,
-      cache: "no-store",
     }));
     if (!isTailoredResumeResult(data)) throw new Error("The API returned an invalid tailoring result.");
     const metadata = isRecord(data) ? data : {};
@@ -182,11 +239,10 @@ export function fetchResumeExport(resume: FinalResumePayload, format: ResumeExpo
   const mime = format === "pdf" ? "application/pdf"
     : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
   return withTimeout(signal, 30_000, async (requestSignal) => {
-    const response = await fetch(apiUrl + "/api/export/" + format, {
+    const response = await apiFetch("/api/export/" + format, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: mime },
       body: JSON.stringify(resume),
-      cache: "no-store",
       signal: requestSignal,
     });
     if (!response.ok) {

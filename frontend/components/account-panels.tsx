@@ -5,7 +5,7 @@ import Link from "next/link";
 import { GoogleLogin, useGoogleOAuth } from "@react-oauth/google";
 import type { AccountSession, SavedScan, ScanListItem } from "../../shared/account.js";
 import { authenticateWithGoogle, deleteScan, getScan, listScans } from "../lib/account";
-import { ApiError, errorMessage } from "../lib/api";
+import { errorMessage } from "../lib/api";
 import { BrandMark } from "./brand";
 import { googleSignInEnabled, useGoogleScriptFailure } from "./google-auth-provider";
 
@@ -90,8 +90,8 @@ export function AuthPanel({ onClose, onSignIn, existingToken }: {
 }
 
 
-export function HistoryPanel({ token, onClose, onOpen, onDeleted, onExpired }: {
-  token: string; onClose: () => void; onOpen: (scan: SavedScan) => void; onDeleted: (id: string) => void; onExpired: () => void;
+export function HistoryPanel({ token, onClose, onOpen, onDeleted }: {
+  token: string; onClose: () => void; onOpen: (scan: SavedScan) => void; onDeleted: (id: string) => void;
 }) {
   const [items, setItems] = useState<ScanListItem[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -106,13 +106,14 @@ export function HistoryPanel({ token, onClose, onOpen, onDeleted, onExpired }: {
       if (!controller.signal.aborted) setItems(scans);
     }).catch((failure: unknown) => {
       if (controller.signal.aborted) return;
-      if (failure instanceof ApiError && failure.status === 401) onExpired();
-      else setError(failure instanceof Error ? failure.message : "Could not load scans.");
+      setError(errorMessage(failure, "Could not load scans."));
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
-    return () => { controller.abort(); request.current?.abort(); };
-  }, [token, onExpired]);
+    return () => controller.abort();
+  }, [token]);
+
+  useEffect(() => () => request.current?.abort(), []);
 
   async function manage(id: string, remove: boolean) {
     if (request.current) return;
@@ -134,8 +135,7 @@ export function HistoryPanel({ token, onClose, onOpen, onDeleted, onExpired }: {
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
-        if (failure instanceof ApiError && failure.status === 401) onExpired();
-        else setError(failure instanceof Error ? failure.message : "Could not update the scan.");
+        setError(errorMessage(failure, "Could not update the scan."));
       }
     } finally {
       request.current = null;

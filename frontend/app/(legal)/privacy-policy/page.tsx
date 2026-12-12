@@ -23,7 +23,7 @@ export default function PrivacyPolicy() {
       <section>
         <h2>Storage and deletion</h2>
         <p>Completed signed-in scans store the job description, extracted resume evidence, analysis, and tailoring results. Review decisions and saved Studio drafts remain in your private scan history. To remove a saved scan and its associated draft, use <strong>My Scans</strong> and select <strong>Delete</strong>. Downloaded files stay on your device.</p>
-        <p>Your browser may store a sign-in token and guest workspace in tab session storage, and guest, device, and active scan identifiers in local storage. Use <strong>New Scan</strong> to clear the active guest draft, or clear your browser's site data to remove local copies. Guest results are transient on the service. We retain billing and credit records as needed for reconciliation, fraud prevention, and applicable obligations.</p>
+        <p>Your browser stores a short-lived access token and account profile in local storage and uses a 30-day HttpOnly cookie to keep you signed in. Logging out clears the account session from the browser. Guest workspaces use tab session storage. Guest, device, and active scan identifiers use local storage. Use <strong>New Scan</strong> to clear the active guest draft, or clear your browser's site data to remove local copies. Guest results are transient on the service. We retain billing and credit records as needed for reconciliation, fraud prevention, and applicable obligations.</p>
       </section>
       <section>
         <h2>Payments and service providers</h2>

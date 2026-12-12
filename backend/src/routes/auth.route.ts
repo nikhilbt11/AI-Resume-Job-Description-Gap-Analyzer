@@ -1,17 +1,23 @@
 import { Router } from "express";
-import type { Request } from "express";
+import type { CookieOptions, Request } from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { OAuth2Client } from "google-auth-library";
 import type { AccountUser, AccountSession } from "../../contracts/account.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import { duplicateKey, requireDatabase } from "../database.js";
-import type { Auth } from "../middleware/auth.middleware.js";
+import { refreshLifetime, type Auth } from "../middleware/auth.middleware.js";
 import { User, type UserData } from "../models/user.model.js";
 import { signupEmail } from "../services/signup-email.js";
 
 const trialLimitMessage = "Free trial credits already claimed on this device. Purchase a credit pack to continue.";
 const trialSlots = [0, 1] as const;
 const devicePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const refreshCookie = "rg_refresh_token";
+const profileFields = "name email credits freeTrialCapped avatarUrl +googleId";
+
+function readRefreshCookie(request: Request) {
+  return request.get("Cookie")?.match(/(?:^|;\s*)rg_refresh_token=([\w.-]+)(?=;|$)/)?.[1];
+}
 
 function signupSignals(request: Pick<Request, "ip" | "get">) {
   const device = request.get("X-Device-Id");
@@ -45,9 +51,12 @@ function googleAvatar(picture: string | undefined) {
   return undefined;
 }
 
-export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: string) {
+export function createAuthRouter(auth: Auth, bypass: boolean, frontendOrigins: string[], googleClientId?: string) {
   const router = Router();
   const google = googleClientId ? new OAuth2Client(googleClientId) : undefined;
+  const cookieOptions: CookieOptions = {
+    httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/api/auth",
+  };
   function profile(user: Pick<UserData, "name" | "email" | "credits" | "avatarUrl" | "freeTrialCapped" | "googleId"> & { _id: { toString(): string } }): AccountUser {
     return { id: user._id.toString(), name: user.name, email: user.email, credits: user.credits,
       ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
@@ -65,8 +74,41 @@ export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: s
     } satisfies ApiResponse);
   });
 
-  router.use((_request, response, next) => {
+  router.use((request, response, next) => {
     response.set("Cache-Control", "no-store");
+    const origin = request.get("Origin");
+    if (request.method === "POST" && origin && !frontendOrigins.includes(origin)) {
+      return next(new HttpError(403, "This origin cannot change the account session."));
+    }
+    return next();
+  });
+
+  router.post("/refresh", async (request, response) => {
+    const session = auth.verifyRefreshToken(readRefreshCookie(request));
+    if (!session) throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
+    requireDatabase();
+    const account = await User.findOne({ _id: session.userId, refreshSessions: {
+      $elemMatch: { id: session.sessionId, expiresAt: { $gt: new Date() } },
+    } }).select(profileFields);
+    if (!account) throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
+    response.json({
+      success: true, message: "Session refreshed.",
+      data: { token: auth.tokenFor(account.id, session.sessionId), user: profile(account) },
+    } satisfies ApiResponse<AccountSession>);
+  });
+
+  router.post("/logout", async (request, response) => {
+    const session = auth.verifyRefreshToken(readRefreshCookie(request));
+    if (session) {
+      requireDatabase();
+      await User.updateOne({ _id: session.userId }, { $pull: { refreshSessions: { id: session.sessionId } } });
+    }
+    response.clearCookie(refreshCookie, cookieOptions).json({
+      success: true, message: "Signed out.", data: null,
+    } satisfies ApiResponse<null>);
+  });
+
+  router.use((_request, _response, next) => {
     if (!auth.configured) return next(new HttpError(503, "Authentication is unavailable until JWT_SECRET is configured."));
     requireDatabase();
     return next();
@@ -140,14 +182,28 @@ export function createAuthRouter(auth: Auth, bypass: boolean, googleClientId?: s
       if (updated) account = updated;
     }
     const user = profile(account);
-    response.status(created ? 201 : 200).json({
+    const refresh = auth.createRefreshToken(user.id);
+    const previous = auth.verifyRefreshToken(readRefreshCookie(request));
+    if (previous && previous.userId !== user.id) {
+      await User.updateOne({ _id: previous.userId }, { $pull: { refreshSessions: { id: previous.sessionId } } });
+    }
+    await User.updateOne({ _id: account._id }, { $pull: { refreshSessions: { $or: [
+      { expiresAt: { $lte: new Date() } },
+      ...(previous?.userId === user.id ? [{ id: previous.sessionId }] : []),
+    ] } } });
+    const saved = await User.updateOne({ _id: account._id }, {
+      $push: { refreshSessions: { id: refresh.sessionId, expiresAt: refresh.expiresAt } },
+    });
+    if (!saved.matchedCount) throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
+    response.cookie(refreshCookie, refresh.token, { ...cookieOptions, maxAge: refreshLifetime * 1_000 })
+      .status(created ? 201 : 200).json({
       success: true, message: created && user.freeTrialCapped ? trialLimitMessage : "Signed in.",
-      data: { user, token: auth.tokenFor(user.id) },
+      data: { user, token: auth.tokenFor(user.id, refresh.sessionId) },
     } satisfies ApiResponse<AccountSession>);
   });
 
   router.get("/me", auth.requireAuthMiddleware, async (request, response) => {
-    const account = await User.findById(request.user?.id).select("name email credits freeTrialCapped avatarUrl +googleId");
+    const account = await User.findById(request.user?.id).select(profileFields);
     if (!account) throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
     response.json({ success: true, message: "Account loaded.", data: profile(account) } satisfies ApiResponse<AccountUser>);
   });

@@ -1,23 +1,14 @@
 import type { AccountSession, AccountUser, SavedReview, SavedScan, ScanListItem } from "../../shared/account.js";
 import type { FinalResumePayload } from "../../shared/resume-export.js";
 import { isFinalResumePayload } from "../../backend/src/services/resume-layout";
-import { request } from "./api";
+import { ApiError, refreshSession, request } from "./api";
+import { isSession, isUser, readSession, sameLogin, writeSession } from "./account-session";
 import { isAnalysisResult, isRecord } from "./analysis";
 import { isTailoredResumeResult } from "./tailor";
 
-export const sessionKey = "resume-gap.account-token";
 export const freeTrialLimitMessage = "Free trial credits already claimed on this device. Purchase a credit pack to continue.";
 const deviceKey = "resume-gap.signup-device";
 const reviewWrites = new Map<string, { pending: SavedReview | undefined; done: Promise<void> }>();
-
-function isUser(value: unknown): value is AccountUser {
-  return isRecord(value) && typeof value.id === "string" && typeof value.name === "string" &&
-    typeof value.email === "string" && typeof value.credits === "number" && Number.isInteger(value.credits) &&
-    value.credits >= 0 && (value.bypassLimit === undefined || value.bypassLimit === true) &&
-    (value.freeTrialCapped === undefined || value.freeTrialCapped === true) &&
-    (value.needsGoogleLink === undefined || value.needsGoogleLink === true) &&
-    (value.avatarUrl === undefined || typeof value.avatarUrl === "string");
-}
 
 function signupDevice() {
   try {
@@ -62,14 +53,39 @@ export async function authenticateWithGoogle(idToken: string, signal: AbortSigna
     },
     body: JSON.stringify({ idToken }),
   });
-  if (!isRecord(data) || typeof data.token !== "string" || !isUser(data.user)) throw new Error("Unexpected sign-in response.");
-  return { token: data.token, user: data.user };
+  if (!isSession(data)) throw new Error("Unexpected sign-in response.");
+  return data;
 }
 
 export async function currentUser(token: string, signal: AbortSignal): Promise<AccountUser> {
   const data = await request("/api/auth/me", signal, { headers: authorized(token) });
   if (!isUser(data)) throw new Error("Unexpected account response.");
   return data;
+}
+
+export async function restoreSession(signal: AbortSignal) {
+  const saved = readSession();
+  if (!saved) {
+    await refreshSession();
+    return readSession();
+  }
+  try {
+    const user = await currentUser(saved.token, signal);
+    const current = readSession();
+    if (!signal.aborted && current?.token === saved.token && current.user.credits === saved.user.credits) {
+      writeSession({ token: current.token, user });
+    }
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error;
+    await refreshSession();
+  }
+  return readSession();
+}
+
+export async function logout(token: string) {
+  await request("/api/auth/logout", new AbortController().signal, { method: "POST" });
+  const current = readSession();
+  if (current && sameLogin(token, current.token)) writeSession(null);
 }
 
 export async function listScans(token: string, signal: AbortSignal): Promise<ScanListItem[]> {

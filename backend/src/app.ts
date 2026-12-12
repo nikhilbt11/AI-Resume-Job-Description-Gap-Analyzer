@@ -26,18 +26,22 @@ export function createApp(frontendUrl: string, options: {
   const bypass = options.bypassGuestLimit === true;
   const guestQuota = createGuestQuota(bypass);
   const auth = createAuth(options.jwtSecret);
+  const frontendOrigins = [frontendUrl];
+  if (process.env.NODE_ENV !== "production" && !frontendOrigins.includes("http://localhost:3000")) {
+    frontendOrigins.push("http://localhost:3000");
+  }
   const scans = createScanRegistry();
   if (options.trustProxyHops) app.set("trust proxy", options.trustProxyHops);
   app.disable("x-powered-by");
   app.use(helmet());
-  app.use(cors({ origin: ["http://localhost:3000", frontendUrl], exposedHeaders: ["Retry-After"] }));
+  app.use(cors({ origin: frontendOrigins, credentials: true, exposedHeaders: ["Retry-After"] }));
   app.use(auth.optionalAuthMiddleware);
   app.use("/api/payments", createPaymentRouter(auth, options.payments));
   app.use("/api/tailor", createTailorRouter(scans, guestQuota, options.geminiApiKey, bypass));
   app.use("/api/export", createExportRouter());
   app.use("/api/scans", createScansRouter(auth));
   app.use(express.json({ limit: "8kb" }));
-  app.use("/api/auth", createAuthRouter(auth, bypass, options.googleClientId));
+  app.use("/api/auth", createAuthRouter(auth, bypass, frontendOrigins, options.googleClientId));
 
   app.get("/api/health", (_request, response) => {
     response.set("Cache-Control", "no-store").json({

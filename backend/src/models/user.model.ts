@@ -17,6 +17,7 @@ export interface UserData {
   createdAt: Date;
   chargedScanIds: string[];
   creditedOrderIds: string[];
+  refreshSessions?: { id: string; expiresAt: Date }[];
 }
 
 const userSchema = new Schema<UserData>({
@@ -36,6 +37,11 @@ const userSchema = new Schema<UserData>({
   createdAt: { type: Date, default: Date.now },
   chargedScanIds: { type: [String], default: [], select: false },
   creditedOrderIds: { type: [String], default: [], select: false },
+  refreshSessions: {
+    type: [new Schema({ id: { type: String, required: true }, expiresAt: { type: Date, required: true } }, { _id: false })],
+    default: undefined,
+    select: false,
+  },
 }, { strict: "throw" });
 
 userSchema.index({ canonicalEmail: 1 }, {
