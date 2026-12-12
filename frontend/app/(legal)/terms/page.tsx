@@ -4,6 +4,7 @@ import Link from "next/link";
 export const metadata: Metadata = {
   title: "Terms of Service",
   description: "The rules for using ResumeGap, reviewing AI suggestions, and spending digital credits.",
+  alternates: { canonical: "/terms" },
 };
 
 export default function Terms() {
@@ -24,7 +25,7 @@ export default function Terms() {
       <section>
         <h2>Credit wallet</h2>
         <p>Credits are digital units for use in ResumeGap. One credit is charged when the full analysis and AI tailoring flow completes. Reopening a saved scan and downloading its PDF or Word file use no additional credits. Welcome credits are subject to eligibility and abuse controls.</p>
-        <p>Purchased credits have no scheduled expiry under the current wallet rules and remain in the purchasing account while it is active. Credits are non-transferable and cannot be exchanged for cash. Payment corrections, cancellations, and applicable refund rights are described in our <Link href="/refund-policy">Refund Policy</Link>.</p>
+        <p>Purchased credits never expire while the purchasing account remains active. Credits are non-transferable and cannot be exchanged for cash. Payment corrections, cancellations, and applicable refund rights are described in our <Link href="/refund-policy">Refund Policy</Link>.</p>
       </section>
       <section>
         <h2>Your information</h2>

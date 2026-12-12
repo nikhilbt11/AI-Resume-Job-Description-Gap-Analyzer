@@ -1,12 +1,15 @@
-export type PackId = "starter" | "pro" | "unlimited_pack";
+export type PackId = "quick_apply" | "job_hunt" | "career_sprint";
 
 export interface CreditPack {
   id: PackId;
   name: string;
+  subtitle: string;
+  description: string;
   amount: number;
   currency: "INR";
   credits: number;
-  badge?: "Most Popular";
+  badge?: "Most Popular" | "Best Value";
+  features: readonly string[];
 }
 
 export interface CheckoutOrder {

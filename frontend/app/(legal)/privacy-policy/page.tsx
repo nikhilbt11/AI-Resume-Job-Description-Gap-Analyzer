@@ -4,6 +4,7 @@ import { SupportEmail } from "../support";
 export const metadata: Metadata = {
   title: "Privacy Policy",
   description: "How ResumeGap handles Google account details, resumes, job descriptions, and payment records.",
+  alternates: { canonical: "/privacy-policy" },
 };
 
 export default function PrivacyPolicy() {

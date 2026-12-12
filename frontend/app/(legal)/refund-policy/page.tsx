@@ -4,6 +4,7 @@ import { SupportEmail } from "../support";
 export const metadata: Metadata = {
   title: "Refund & Cancellation Policy",
   description: "ResumeGap’s policy for consumed scan credits, checkout cancellations, and duplicate or failed payments.",
+  alternates: { canonical: "/refund-policy" },
 };
 
 export default function RefundPolicy() {

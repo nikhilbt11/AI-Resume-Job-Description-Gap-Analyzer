@@ -90,16 +90,21 @@ test("Razorpay can grant a captured order only once across delivery paths", { sk
   });
 
   const packs = await api("/payments/packs", { origin: differentOrigin });
-  assert.deepEqual(packs.result.data.map(({ amount, credits }) => [amount, credits]), [[14900, 10], [34900, 30], [69900, 75]]);
+  assert.deepEqual(packs.result.data.map(({ id, name }) => [id, name]), [
+    ["quick_apply", "Quick Apply"], ["job_hunt", "Job Hunt Pack"], ["career_sprint", "Career Sprint"],
+  ]);
+  assert.deepEqual(packs.result.data.map(({ amount, credits }) => [amount, credits]), [[4900, 2], [9900, 6], [19900, 15]]);
   assert.equal(packs.result.data[1].badge, "Most Popular");
+  assert.equal(packs.result.data[2].badge, "Best Value");
+  assert.equal(packs.result.data[1].subtitle, "Save 33% per resume");
   assert.equal(packs.headers.get("access-control-allow-origin"), differentOrigin);
   assert.equal((await api("/payments/packs", { origin: "http://localhost:3000" })).headers.get("access-control-allow-origin"), "http://localhost:3000");
   assert.equal((await api("/payments/packs", { origin: "https://other.example.test" })).headers.get("access-control-allow-origin"), null);
-  await api("/payments/create-order", { json: { packId: "starter" }, status: 401 });
+  await api("/payments/create-order", { json: { packId: "quick_apply" }, status: 401 });
   await api("/payments/create-order", { token, json: { packId: "invalid" }, status: 400 });
-  const order = await newOrder("pro");
-  assert.equal(order.amount, 34900);
-  assert.equal(order.pack.credits, 30);
+  const order = await newOrder("job_hunt");
+  assert.equal(order.amount, 9900);
+  assert.equal(order.pack.credits, 6);
   assert.equal((await history(token))[0].status, "created");
   assert.deepEqual(await history(other), []);
   const payment = paymentFor(order, "pay_TestFirst");
@@ -117,22 +122,22 @@ test("Razorpay can grant a captured order only once across delivery paths", { sk
   await Promise.all(Array.from({ length: 12 }, (_, index) => index % 2
     ? secondApi("/payments/webhook", capture(payment))
     : api("/payments/verify", { token, json: proof(payment) })));
-  assert.equal(await credits(), 33);
+  assert.equal(await credits(), 9);
   assert.equal((await history(token))[0].status, "paid");
 
-  const backupOrder = await newOrder("starter");
+  const backupOrder = await newOrder("quick_apply");
   const backup = paymentFor(backupOrder, "pay_TestBackup");
   await secondApi("/payments/webhook", capture(backup));
   await api("/payments/verify", { token, json: proof(backup) });
-  assert.equal(await credits(), 43);
+  assert.equal(await credits(), 11);
 
-  const interruptedOrder = await newOrder("starter");
+  const interruptedOrder = await newOrder("quick_apply");
   const interrupted = paymentFor(interruptedOrder, "pay_TestInterrupted");
   const update = Transaction.updateOne;
   const simulated = t.mock.method(Transaction, "updateOne", async () => { throw new Error("Simulated restart after wallet write"); });
   try {
     await api("/payments/webhook", { ...capture(interrupted), status: 500 });
-    assert.equal(await credits(), 53);
+    assert.equal(await credits(), 13);
     assert.equal((await history(token))[0].status, "created");
   } finally {
     simulated.mock.restore();
@@ -140,5 +145,5 @@ test("Razorpay can grant a captured order only once across delivery paths", { sk
   assert.equal(Transaction.updateOne, update);
   await secondApi("/payments/webhook", capture(interrupted));
   assert.equal((await history(token))[0].status, "paid");
-  assert.equal(await credits(), 53);
+  assert.equal(await credits(), 13);
 });

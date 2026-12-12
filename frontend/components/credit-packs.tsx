@@ -7,11 +7,12 @@ import { currentUser, freeTrialLimitMessage } from "../lib/account";
 import { errorMessage } from "../lib/api";
 import { createOrder, getPacks, getPurchases, loadCheckout, verifyPayment } from "../lib/payments";
 import { Panel } from "./account-panels";
+import { CreditPackCard } from "./credit-pack-card";
 import { ErrorBanner } from "./error-banner";
 
 const rupees = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2, minimumFractionDigits: 0 });
 const purchaseStatus = { created: "Pending", paid: "Paid", failed: "Failed" } as const;
-const features = ["RAG Keyword Gap Analysis", "Anti-Hallucination Bullet Rewriter", "ATS-Friendly PDF & Word Export", "Saved Scan History"];
+const trustCopy = "One-time UPI / Card payment • No auto-debit subscription • Credits never expire • Free re-edits & PDF/DOCX re-downloads on unlocked scans";
 
 export function CreditPacks({ account, onClose, onSignIn, onBalance, onPurchased, onAccountError }: {
   account: AccountSession | null;
@@ -156,7 +157,7 @@ export function CreditPacks({ account, onClose, onSignIn, onBalance, onPurchased
   return (
     <Panel title="Credit packs" className="pricing-panel" suspended={phase === "checkout"} onClose={() => { if (!phase) onClose(); }}>
       {account?.user.freeTrialCapped && account.user.credits === 0 && <ErrorBanner message={freeTrialLimitMessage} />}
-      <p>1 Credit = 1 Full Resume Gap Analysis + AI Tailoring + Unlimited PDF/DOCX Exports</p>
+      <p>Each credit unlocks one full resume analysis with AI tailoring. Re-edits and repeat exports remain free for unlocked scans.</p>
       <div className="review-controls" role="group" aria-label="Billing view">
         <button className="review-button" type="button" aria-pressed={tab === "packs"} disabled={!!phase} onClick={() => setTab("packs")}>Credit Packs</button>
         {account && <button className="review-button" type="button" aria-pressed={tab === "history"} disabled={!!phase} onClick={() => setTab("history")}>Billing History</button>}
@@ -172,19 +173,12 @@ export function CreditPacks({ account, onClose, onSignIn, onBalance, onPurchased
           {catalogError ? <ErrorBanner message={catalogError} onRetry={retry} />
             : (!packs || (account && !checkoutReady)) && <p role="status">{packs ? "Loading secure checkout…" : "Loading credit packs…"}</p>}
           {packs && <ul className="credit-pack-list">
-            {packs.map((pack) => <li key={pack.id} className="credit-pack" data-popular={!!pack.badge}>
-              <div>
-                <p className="pricing-badge">{pack.badge && <span className="pack-badge">{pack.badge}</span>}</p>
-                <h3>{pack.name}</h3>
-                <p className="pack-price"><strong>{rupees.format(pack.amount / 100)}</strong> / {pack.credits} credits</p>
-                <p className="unit-price">{rupees.format(pack.amount / (100 * pack.credits))} per credit</p>
-              </div>
-              <ul className="plan-features">{features.map((feature) => <li key={feature}><span aria-hidden="true">✓</span>{feature}</li>)}</ul>
-              <button className="primary" type="button" disabled={!!phase || !!proof || (!!account && !checkoutReady)}
-                aria-label={(account ? "Buy Now · " : "Sign in to buy · ") + pack.name} onClick={() => buy(pack)}>{account ? "Buy Now" : "Sign in to buy"}</button>
-            </li>)}
+            {packs.map((pack) => <CreditPackCard key={pack.id} pack={pack}
+              buttonLabel={account ? "Buy Now" : "Sign in to buy"}
+              disabled={!!phase || !!proof || (!!account && !checkoutReady)} onSelect={() => { void buy(pack); }} />)}
           </ul>}
           <p className="razorpay-security">Secured by Razorpay <span aria-hidden="true">•</span> UPI, Cards &amp; NetBanking</p>
+          <p className="pricing-trust-cues">{trustCopy}</p>
         </>
       ) : (
         <>

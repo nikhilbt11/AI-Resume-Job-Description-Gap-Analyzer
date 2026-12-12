@@ -17,8 +17,10 @@ import { BrandMark } from "./brand";
 import { CreditPacks } from "./credit-packs";
 import { ErrorBanner } from "./error-banner";
 import { LegalLinks } from "./legal-links";
+import { PricingSection } from "./pricing-section";
 import { TailorWorkspace } from "./tailor-workspace";
 import { ResumeUpload } from "./resume-upload";
+import { faqItems } from "../lib/seo-content";
 
 const sampleJd = `Frontend Engineer
 
@@ -392,7 +394,7 @@ export function Workspace() {
           </a>
           <nav className="site-navigation" aria-label="Product navigation">
             <a href="#how-it-works" onClick={() => { if (engineering.current) engineering.current.open = true; }}>How It Works</a>
-            <button type="button" onClick={() => setDialog("credits")}>Pricing</button>
+            <a href="#pricing">Pricing</a>
           </nav>
           <div className="nav-actions">
             {account ? (
@@ -594,15 +596,32 @@ export function Workspace() {
             ) : null}
           </section>
         </div>
-        <details className="engineering-notes" id="how-it-works" ref={engineering}>
-          <summary>How it works</summary>
-          <dl>
-            <div><dt>RAG embeddings</dt><dd>Match job requirements to relevant passages in your resume, including related wording.</dd></div>
-            <div><dt>Anti-hallucination grounding</dt><dd>Check suggested edits against your resume evidence before you review them.</dd></div>
-            <div><dt>ATS export</dt><dd>Download your reviewed resume as a single-column, selectable-text PDF or Word document.</dd></div>
-          </dl>
-          <p className="scoring-explainer">The ATS audit weighs hard skills, responsibility fit, evidence placement, title alignment, bullet impact, and formatting. Missing must-have skills get separate knockout alerts.</p>
-        </details>
+        <section className="how-it-works-section" aria-labelledby="how-it-works-heading">
+          <h2 id="how-it-works-heading">How It Works</h2>
+          <details className="engineering-notes" id="how-it-works" ref={engineering}>
+            <summary>How ResumeGap checks and improves your resume</summary>
+            <dl>
+              <div><dt>RAG embeddings</dt><dd>Match job requirements to relevant passages in your resume, including related wording.</dd></div>
+              <div><dt>Anti-hallucination grounding</dt><dd>Check suggested edits against your resume evidence before you review them.</dd></div>
+              <div><dt>ATS export</dt><dd>Download your reviewed resume as a single-column, selectable-text PDF or Word document.</dd></div>
+            </dl>
+            <p className="scoring-explainer">The ATS audit weighs hard skills, responsibility fit, evidence placement, title alignment, bullet impact, and formatting. Missing must-have skills get separate knockout alerts.</p>
+          </details>
+        </section>
+
+        <PricingSection onChoosePack={() => setDialog("credits")} />
+
+        <section className="faq-section" aria-labelledby="faq-heading">
+          <h2 id="faq-heading">ATS Resume Checker FAQs</h2>
+          <div className="faq-list">
+            {faqItems.map(({ question, answer }) => (
+              <article className="faq-item" key={question}>
+                <h3>{question}</h3>
+                <p>{answer}</p>
+              </article>
+            ))}
+          </div>
+        </section>
       </main>
 
       <footer className="site-footer">
@@ -610,7 +629,7 @@ export function Workspace() {
           <div className="footer-columns">
             <div><a href="/" className="brand"><BrandMark /> ResumeGap</a><p>Analyze your resume against a specific role, review grounded edits, and export your application.</p></div>
             <nav aria-label="Footer product links">
-              <h2>Product</h2><a href="/">Gap Analyzer</a><button type="button" onClick={() => setDialog("credits")}>Pricing</button>
+              <h2>Product</h2><a href="/">Gap Analyzer</a><a href="#pricing">Pricing</a>
               <a href="#how-it-works" onClick={() => { if (engineering.current) engineering.current.open = true; }}>How RAG Scoring Works</a>
             </nav>
             <div><h2>Technology</h2><p>Powered by Semantic Embeddings &amp; Grounded AI</p><p>Your resume is uploaded when you start a scan.</p></div>

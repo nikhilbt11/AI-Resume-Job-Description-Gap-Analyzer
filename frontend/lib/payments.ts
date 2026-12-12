@@ -3,9 +3,12 @@ import { request } from "./api";
 import { isRecord } from "./analysis";
 
 function isPack(value: unknown): value is CreditPack {
-  return isRecord(value) && (value.id === "starter" || value.id === "pro" || value.id === "unlimited_pack") &&
-    typeof value.name === "string" && Number.isInteger(value.amount) && Number.isInteger(value.credits) &&
-    value.currency === "INR" && (value.badge === undefined || value.badge === "Most Popular");
+  return isRecord(value) && (value.id === "quick_apply" || value.id === "job_hunt" || value.id === "career_sprint") &&
+    typeof value.name === "string" && typeof value.subtitle === "string" && typeof value.description === "string" &&
+    typeof value.amount === "number" && Number.isInteger(value.amount) &&
+    typeof value.credits === "number" && Number.isInteger(value.credits) && value.credits > 0 && value.currency === "INR" &&
+    (value.badge === undefined || value.badge === "Most Popular" || value.badge === "Best Value") &&
+    Array.isArray(value.features) && value.features.every((feature: unknown) => typeof feature === "string");
 }
 
 function isPurchase(value: unknown): value is Purchase {
