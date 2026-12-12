@@ -13,6 +13,7 @@ import type { GuestWorkspace, ScanTab } from "../lib/workspace-session";
 import { buildReview, cleanSuggestedSkills, finalResumePayload, reviewItems, type Decision, type ResumeReview } from "../lib/tailor";
 import { AnalysisResults } from "./analysis-results";
 import { ErrorBanner } from "./error-banner";
+import { AtsProgressCard } from "./ats-progress-card";
 import { ResumeExport } from "./resume-export";
 
 function HighlightedText({ original, revised }: { original: string; revised: string }) {
@@ -323,14 +324,16 @@ export function TailorWorkspace({ analysis, token, saved, guest, initialTab, onC
         <>
           {!result && (
             <div>
+              {pending && <AtsProgressCard operation="tailoring" />}
               <button className="primary" type="button" disabled={pending} onClick={generate}>
-                {analysis.mode === "general" ? "Generate ATS Resume" : "Generate Tailored Resume (Anti-Hallucination)"}
+                {pending && <span className="progress-spinner" aria-hidden="true" />}
+                {pending ? "Generating ATS Resume..." : analysis.mode === "general" ? "Generate ATS Resume" : "Generate Tailored Resume (Anti-Hallucination)"}
               </button>
               {pending && <p className="mt-2 text-xs text-[var(--muted)]" role="status">Grounding suggestions in your resume…</p>}
               {error && <ErrorBanner message={error} onRetry={pending ? undefined : generate} />}
             </div>
           )}
-          <AnalysisResults result={analysis} />
+          {!pending && <AnalysisResults result={analysis} />}
         </>
       )}
     </div>

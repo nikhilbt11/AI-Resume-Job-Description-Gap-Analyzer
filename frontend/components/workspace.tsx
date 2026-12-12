@@ -11,7 +11,8 @@ import {
   loadActiveScan, readGuestWorkspace, readScanTab, rememberActiveScan, rememberScanTab,
   setScanUrl, writeGuestWorkspace, type GuestWorkspace,
 } from "../lib/workspace-session";
-import { AuthPanel, HistoryPanel } from "./account-panels";
+import { HistoryPanel } from "./account-panels";
+import { AtsProgressCard } from "./ats-progress-card";
 import { BrandMark } from "./brand";
 import { CreditPacks } from "./credit-packs";
 import { ErrorBanner } from "./error-banner";
@@ -29,11 +30,6 @@ type Connection = "checking" | "online" | "offline";
 type Guest = "checking" | "unavailable" | GuestSession;
 type Stage = "uploading" | AnalysisStage;
 
-const stages = [
-  ["extracting", "Extracting PDF text..."],
-  ["embedding", "Generating vector embeddings..."],
-  ["scoring", "Calculating ATS keyword gap..."],
-] as const;
 const minDescription = 50;
 const maxDescription = 20_000;
 
@@ -52,10 +48,11 @@ export function Workspace() {
   const [account, setAccount] = useState<AccountSession | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState("");
   const [restoreAttempt, setRestoreAttempt] = useState(0);
-  const [dialog, setDialog] = useState<"auth" | "history" | "credits" | null>(null);
+  const [dialog, setDialog] = useState<"history" | "credits" | null>(null);
   const [saved, setSaved] = useState<SavedScan | undefined>();
   const [savedId, setSavedId] = useState<string | undefined>();
   const [view, setView] = useState(0);
@@ -64,17 +61,28 @@ export function Workspace() {
   const accountRef = useRef<AccountSession | null>(null);
   const guestWorkspace = useRef<GuestWorkspace | null>(null);
   const activeRestore = useRef<AbortController | null>(null);
-  const afterSignIn = useRef<"credits" | null>(null);
-  const guestPrompted = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
   const shell = useRef<HTMLDivElement>(null);
   const header = useRef<HTMLElement>(null);
   const engineering = useRef<HTMLDetailsElement>(null);
+  const resultPanel = useRef<HTMLElement>(null);
 
   useEffect(() => () => {
     activeRequest.current?.abort();
     activeRestore.current?.abort();
   }, []);
+  useEffect(() => {
+    const closeOnDesktop = () => {
+      if (window.innerWidth >= 768) setMobileMenuOpen(false);
+    };
+    window.addEventListener("resize", closeOnDesktop);
+    return () => window.removeEventListener("resize", closeOnDesktop);
+  }, []);
+  useEffect(() => {
+    if (stage && window.matchMedia("(max-width: 700px)").matches) {
+      resultPanel.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [stage]);
   useEffect(() => {
     const element = header.current;
     if (!element) return;
@@ -207,10 +215,6 @@ export function Workspace() {
       .then((session) => {
         if (!controller.signal.aborted) {
           setGuest(session);
-          if (session.scansRemaining === 0 && !guestPrompted.current && !guestWorkspace.current?.tailoredResult) {
-            guestPrompted.current = true;
-            setDialog((current) => current ?? "auth");
-          }
         }
       })
       .catch(() => {
@@ -222,9 +226,6 @@ export function Workspace() {
   const session = connection === "online" && typeof guest === "object" ? guest : null;
   const guestUnavailable = connection === "offline" || guest === "unavailable";
   const general = mode === "general";
-  const progressSteps = general ? [
-    ["extracting", "Extracting PDF text..."], ["embedding", "Identifying your primary role..."], ["scoring", "Calculating ATS readiness..."],
-  ] as const : stages;
   const jdText = general ? "" : description.trim();
   const validDescription = general || (jdText.length >= minDescription && jdText.length <= maxDescription);
   const hasCredit = Boolean(account && (account.user.credits > 0 || account.user.bypassLimit));
@@ -247,24 +248,6 @@ export function Workspace() {
   else if (!account && session?.scansRemaining === 0) actionHint = "Create an account to get 3 free credits.";
   else if (ready) actionHint = "Your resume text and job description are sent to Gemini for analysis.";
 
-  function signIn(next: AccountSession) {
-    const changed = next.user.id !== account?.user.id;
-    applyAccount(next);
-    writeSession(next);
-    if (changed) {
-      resetResult();
-      guestWorkspace.current = null;
-      writeGuestWorkspace(null);
-    }
-    setRestoreError("");
-    if (changed && afterSignIn.current !== "credits") {
-      setRestoring(true);
-      setRestoreAttempt((attempt) => attempt + 1);
-    }
-    setDialog(afterSignIn.current);
-    afterSignIn.current = null;
-  }
-
   async function signOut() {
     if (!token || signingOut) return;
     setSigningOut(true);
@@ -276,6 +259,15 @@ export function Workspace() {
     } finally {
       setSigningOut(false);
     }
+  }
+
+  function closeMobileMenu() {
+    setMobileMenuOpen(false);
+  }
+
+  function goToLogin() {
+    closeMobileMenu();
+    window.location.assign("/login");
   }
 
   function startNewScan() {
@@ -313,8 +305,7 @@ export function Workspace() {
   function handleAccountError(failure: unknown) {
     if (!(failure instanceof ApiError)) return;
     if (failure.code === "GUEST_LIMIT_REACHED") {
-      guestPrompted.current = true;
-      setDialog("auth");
+      goToLogin();
       setGuestRefresh((count) => count + 1);
     } else if (failure.code === "INSUFFICIENT_CREDITS" && account) {
       updateCredits(0);
@@ -423,7 +414,7 @@ export function Workspace() {
                   <div>
                     <strong>{account.user.name}</strong><p>{account.user.email}</p>
                     {account.user.needsGoogleLink && (
-                      <button type="button" className="text-action block mb-2" onClick={() => setDialog("auth")}>Link Google account</button>
+                      <button type="button" className="text-action block mb-2" onClick={goToLogin}>Link Google account</button>
                     )}
                     <button type="button" className="text-action" disabled={signingOut} onClick={signOut}>
                       {signingOut ? "Signing out…" : "Logout"}
@@ -438,13 +429,53 @@ export function Workspace() {
                   <span className="status-dot" aria-hidden="true" />
                   {restoring ? "Checking account" : guestLabel}
                 </span>
-                <button type="button" className="sign-in" disabled={restoring} onClick={() => setDialog("auth")}>
+                <button type="button" className="sign-in" disabled={restoring} onClick={goToLogin}>
                   Sign In
                 </button>
               </>
             )}
           </div>
+          <div className="mobile-actions">
+            {account ? (
+              <>
+                <button type="button" className="mobile-credit-pill" onClick={() => { closeMobileMenu(); setDialog("credits"); }}>
+                  <span className="status-dot" aria-hidden="true" /> {account.user.credits} {account.user.credits === 1 ? "credit" : "credits"}<span aria-hidden="true">+</span>
+                </button>
+                <button type="button" className="mobile-avatar" aria-label="Open account menu" onClick={() => setMobileMenuOpen((open) => !open)}>
+                  {Array.from(account.user.name.trim()).slice(0, 1).join("").toUpperCase()}
+                  {account.user.avatarUrl && <img src={account.user.avatarUrl} alt="" className="account-avatar" width={32} height={32} referrerPolicy="no-referrer" />}
+                </button>
+              </>
+            ) : (
+              <button type="button" className="mobile-sign-in" disabled={restoring} onClick={goToLogin}>Sign In</button>
+            )}
+            <button type="button" className="mobile-menu-toggle" aria-expanded={mobileMenuOpen} aria-controls="mobile-navigation"
+              aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"} onClick={() => setMobileMenuOpen((open) => !open)}>
+              {mobileMenuOpen ? "✕" : "☰"}
+            </button>
+          </div>
         </div>
+        {mobileMenuOpen && <div className="mobile-menu" id="mobile-navigation">
+          <nav aria-label="Mobile product navigation">
+            <a href="#how-it-works" onClick={() => { closeMobileMenu(); if (engineering.current) engineering.current.open = true; }}>How It Works</a>
+            <button type="button" onClick={() => { closeMobileMenu(); setDialog("credits"); }}>Pricing</button>
+            {account && <>
+              <button type="button" onClick={() => { closeMobileMenu(); setDialog("history"); }}>My Scans</button>
+              <button type="button" onClick={() => { closeMobileMenu(); setDialog("credits"); }}>+ Buy Credits</button>
+            </>}
+          </nav>
+          {!account && <div className="mobile-guest-actions">
+            <span className="guest-badge" data-available={session?.scansRemaining === 1} role="status">
+              <span className="status-dot" aria-hidden="true" /> {restoring ? "Checking account" : guestLabel}
+            </span>
+            <button type="button" className="primary" disabled={restoring} onClick={goToLogin}>
+              Continue with Google
+            </button>
+          </div>}
+          {account && <button type="button" className="mobile-logout" disabled={signingOut} onClick={() => { closeMobileMenu(); void signOut(); }}>
+            {signingOut ? "Signing out…" : "Logout"}
+          </button>}
+        </div>}
       </header>
 
       <main className="site-width grow">
@@ -511,7 +542,7 @@ export function Workspace() {
 
             <div className="mt-5">
               <button className="primary" type="button" disabled={!ready} onClick={analyze}>
-                {stage ? "Analyzing Resume" : general ? "Optimize Resume for ATS" : "Analyze & Tailor Resume"} <span aria-hidden="true">→</span>
+                {stage ? <><span className="progress-spinner" aria-hidden="true" /> Scanning Resume...</> : general ? "Optimize Resume for ATS" : "Analyze & Tailor Resume"} {!stage && <span aria-hidden="true">→</span>}
               </button>
               {error && <ErrorBanner message={error} onRetry={ready ? analyze : undefined} />}
               {connection === "offline" && <ErrorBanner message="The analysis API is offline." onRetry={retryConnection} />}
@@ -522,7 +553,7 @@ export function Workspace() {
             </div>
           </section>
 
-          <section className="panel result-panel" aria-labelledby="results-title">
+          <section className="panel result-panel" ref={resultPanel} aria-labelledby="results-title">
             <div className="panel-heading">
               <h2 id="results-title">{result?.mode === "general" ? "Enterprise ATS Parsing & Ranking Simulation" : result ? "Resume analysis" : "Analysis preview"}</h2>
               <p>{result ? result.roleTitle + (result.mode === "general" ? " · ATS Readiness & Generator" : " · Estimated alignment with this job description")
@@ -543,22 +574,7 @@ export function Workspace() {
               setRestoreAttempt((attempt) => attempt + 1);
             }} />}
             {stage ? (
-              <div>
-                <p className="mb-3 text-sm font-semibold" role="status">
-                  {stage === "uploading" ? "Uploading resume…" : progressSteps.find(([key]) => key === stage)?.[1]}
-                </p>
-                <ol className="analysis-steps" aria-label="Analysis progress">
-                  {progressSteps.map(([key, label], index) => {
-                    const current = progressSteps.findIndex(([value]) => value === stage);
-                    return (
-                      <li key={key} data-state={index < current ? "complete" : index === current ? "active" : "pending"}
-                        aria-current={index === current ? "step" : undefined}>
-                        <span aria-hidden="true">{index < current ? "✓" : index + 1}</span>{label}
-                      </li>
-                    );
-                  })}
-                </ol>
-              </div>
+              <AtsProgressCard operation="analysis" backendStage={stage === "uploading" ? undefined : stage} />
             ) : restoring && !result ? <p className="text-sm text-[var(--muted)]" role="status">Restoring your workspace…</p>
               : !result && !restoreError ? (
               <div className="preview-list">
@@ -613,13 +629,9 @@ export function Workspace() {
         </div>
         </div>
       </footer>
-      {dialog === "auth" && (
-        <AuthPanel existingToken={account?.user.needsGoogleLink ? account.token : undefined}
-          onClose={() => { afterSignIn.current = null; setDialog(null); }} onSignIn={signIn} />
-      )}
       {dialog === "credits" && (
         <CreditPacks account={account} onClose={() => setDialog(null)}
-          onSignIn={() => { afterSignIn.current = "credits"; setDialog("auth"); }} onBalance={updateCredits}
+          onSignIn={goToLogin} onBalance={updateCredits}
           onPurchased={confirmPurchase} onAccountError={handleAccountError} />
       )}
       {dialog === "history" && account && (

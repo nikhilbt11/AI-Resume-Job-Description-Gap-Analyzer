@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { CookieOptions, Request } from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
-import { OAuth2Client } from "google-auth-library";
+import { OAuth2Client, type TokenPayload } from "google-auth-library";
 import type { AccountUser, AccountSession } from "../../contracts/account.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import { duplicateKey, requireDatabase } from "../database.js";
@@ -14,6 +14,11 @@ const trialSlots = [0, 1] as const;
 const devicePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const refreshCookie = "rg_refresh_token";
 const profileFields = "name email credits freeTrialCapped avatarUrl +googleId";
+const defaultGoogleRedirectUri = "http://localhost:3000/login/callback";
+
+export function getGoogleRedirectUri() {
+  return process.env.GOOGLE_REDIRECT_URI?.trim() || defaultGoogleRedirectUri;
+}
 
 function readRefreshCookie(request: Request) {
   return request.get("Cookie")?.match(/(?:^|;\s*)rg_refresh_token=([\w.-]+)(?=;|$)/)?.[1];
@@ -51,9 +56,10 @@ function googleAvatar(picture: string | undefined) {
   return undefined;
 }
 
-export function createAuthRouter(auth: Auth, bypass: boolean, frontendOrigins: string[], googleClientId?: string) {
+export function createAuthRouter(auth: Auth, bypass: boolean, frontendOrigins: string[], googleClientId?: string,
+  googleRedirectUri = getGoogleRedirectUri()) {
   const router = Router();
-  const google = googleClientId ? new OAuth2Client(googleClientId) : undefined;
+  const google = googleClientId ? new OAuth2Client(googleClientId, process.env.GOOGLE_CLIENT_SECRET?.trim(), googleRedirectUri) : undefined;
   const cookieOptions: CookieOptions = {
     httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/api/auth",
   };
@@ -113,6 +119,78 @@ export function createAuthRouter(auth: Auth, bypass: boolean, frontendOrigins: s
     requireDatabase();
     return next();
   });
+
+  async function issueGoogleSession(identity: TokenPayload, request: Request) {
+    if (!identity.sub || identity.email_verified !== true || !identity.email) {
+      throw new HttpError(401, "Google sign-in requires a verified email address.");
+    }
+    const googleId = identity.sub;
+    const email = identity.email.trim().toLowerCase();
+    const { canonicalEmail, disposable } = signupEmail(email);
+    if (!canonicalEmail) throw new HttpError(400, "Google did not provide a valid email address.");
+    const avatarUrl = googleAvatar(identity.picture);
+    const matchingAccount = async () => await User.findOne({ googleId }).select("+googleId") ??
+      await User.findOne({ email }).select("+googleId") ??
+      await User.findOne({ canonicalEmail }).select("+googleId");
+    let account = await matchingAccount();
+    if (request.user && request.user.id !== account?.id) {
+      throw new HttpError(409, "Choose the Google account that matches your ResumeGap email.");
+    }
+    let created = false;
+    if (!account) {
+      if (disposable) throw new HttpError(400, "Use a permanent email address to register.", "DISPOSABLE_EMAIL");
+      try {
+        account = await createSignup({ name: identity.name?.trim().slice(0, 120) || email.split("@")[0], email,
+          canonicalEmail, googleId, avatarUrl, authProvider: "google", ...signupSignals(request) });
+        created = true;
+      } catch (error) {
+        if (!duplicateKey(error)) throw error;
+        account = await matchingAccount();
+        if (!account) throw new HttpError(409, "This account changed during sign-in. Try again.");
+      }
+    }
+    if (account.googleId && account.googleId !== googleId) {
+      throw new HttpError(409, "This email is already linked to another Google account.");
+    }
+    if (!account.googleId) {
+      const authoritative = canonicalEmail.endsWith("@gmail.com") || Boolean(identity.hd);
+      if (!authoritative && request.user?.id !== account.id) {
+        throw new HttpError(409, "To link this existing account, continue from its active ResumeGap session.", "GOOGLE_LINK_SESSION_REQUIRED");
+      }
+      try {
+        const linked = await User.findOneAndUpdate(
+          { _id: account._id, $or: [{ googleId: { $exists: false } }, { googleId }] },
+          { $set: { googleId, authProvider: "google", ...(avatarUrl && !account.avatarUrl ? { avatarUrl } : {}) } },
+          { returnDocument: "after" },
+        ).select("+googleId");
+        if (!linked) throw new HttpError(409, "This email is already linked to another Google account.");
+        account = linked;
+      } catch (error) {
+        if (duplicateKey(error)) throw new HttpError(409, "This Google account is already linked.");
+        throw error;
+      }
+    } else if (avatarUrl && !account.avatarUrl) {
+      const updated = await User.findOneAndUpdate({ _id: account._id, googleId, avatarUrl: { $exists: false } },
+        { $set: { avatarUrl } }, { returnDocument: "after" }).select("+googleId");
+      if (updated) account = updated;
+    }
+    const user = profile(account);
+    const refresh = auth.createRefreshToken(user.id);
+    const previous = auth.verifyRefreshToken(readRefreshCookie(request));
+    if (previous && previous.userId !== user.id) {
+      await User.updateOne({ _id: previous.userId }, { $pull: { refreshSessions: { id: previous.sessionId } } });
+    }
+    await User.updateOne({ _id: account._id }, { $pull: { refreshSessions: { $or: [
+      { expiresAt: { $lte: new Date() } },
+      ...(previous?.userId === user.id ? [{ id: previous.sessionId }] : []),
+    ] } } });
+    const saved = await User.updateOne({ _id: account._id }, {
+      $push: { refreshSessions: { id: refresh.sessionId, expiresAt: refresh.expiresAt } },
+    });
+    if (!saved.matchedCount) throw new HttpError(401, "Sign in to continue.", "AUTH_REQUIRED");
+    return { user, token: auth.tokenFor(user.id, refresh.sessionId), refreshToken: refresh.token,
+      status: created ? 201 : 200, message: created && user.freeTrialCapped ? trialLimitMessage : "Signed in." };
+  }
 
   router.post("/google", attempts, async (request: Request<Record<string, never>, unknown, unknown>, response) => {
     if (!google || !googleClientId) throw new HttpError(503, "Google sign-in is unavailable.");
@@ -200,6 +278,28 @@ export function createAuthRouter(auth: Auth, bypass: boolean, frontendOrigins: s
       success: true, message: created && user.freeTrialCapped ? trialLimitMessage : "Signed in.",
       data: { user, token: auth.tokenFor(user.id, refresh.sessionId) },
     } satisfies ApiResponse<AccountSession>);
+  });
+
+  router.post("/google/callback", attempts, async (request: Request<Record<string, never>, unknown, unknown>, response) => {
+    if (!google || !googleClientId) throw new HttpError(503, "Google sign-in is unavailable.");
+    const body = request.body;
+    if (!body || typeof body !== "object" || !("code" in body) || typeof body.code !== "string" ||
+        !body.code || body.code.length > 4_096) {
+      throw new HttpError(400, "Provide the Google authorization code.");
+    }
+    const tokenResponse = await google.getToken({ code: body.code, redirect_uri: googleRedirectUri }).catch(() => {
+      throw new HttpError(401, "Google authorization could not be completed. Try again.");
+    });
+    if (!tokenResponse.tokens.id_token) throw new HttpError(401, "Google did not return a sign-in credential.");
+    const ticket = await google.verifyIdToken({ idToken: tokenResponse.tokens.id_token, audience: googleClientId }).catch(() => {
+      throw new HttpError(401, "Google could not verify this sign-in. Try again.");
+    });
+    const identity = ticket.getPayload();
+    if (!identity) throw new HttpError(401, "Google did not provide a valid profile.");
+    const session = await issueGoogleSession(identity, request);
+    response.cookie(refreshCookie, session.refreshToken, { ...cookieOptions, maxAge: refreshLifetime * 1_000 })
+      .status(session.status).json({ success: true, message: session.message,
+        data: { user: session.user, token: session.token } } satisfies ApiResponse<AccountSession>);
   });
 
   router.get("/me", auth.requireAuthMiddleware, async (request, response) => {

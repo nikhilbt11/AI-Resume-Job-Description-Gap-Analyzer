@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { createApp } from "./app.js";
 import { connectDatabase } from "./database.js";
+import { getGoogleRedirectUri } from "./routes/auth.route.js";
 
 if (existsSync(".env")) process.loadEnvFile();
 
@@ -10,6 +11,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 const frontendUrl = new URL(process.env.FRONTEND_URL ?? "http://localhost:3000").origin;
+const googleRedirectUri = getGoogleRedirectUri();
 const mongoUri = process.env.MONGODB_URI?.trim();
 const jwtSecret = process.env.JWT_SECRET?.trim();
 const trustProxyHops = Number(process.env.TRUST_PROXY_HOPS ?? 0);
@@ -36,6 +38,7 @@ const app = createApp(frontendUrl, {
   geminiApiKey: process.env.GEMINI_API_KEY,
   jwtSecret,
   googleClientId: process.env.GOOGLE_CLIENT_ID?.trim(),
+  googleRedirectUri,
   trustProxyHops,
   payments: {
     keyId: process.env.RAZORPAY_KEY_ID?.trim(),
@@ -47,4 +50,5 @@ const app = createApp(frontendUrl, {
 
 app.listen(port, () => {
   console.log(`Resume Gap API listening on http://localhost:${port}`);
+  console.log(`GOOGLE_REDIRECT_URI=${googleRedirectUri}`);
 });

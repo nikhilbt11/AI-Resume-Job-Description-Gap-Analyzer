@@ -18,6 +18,7 @@ export function createApp(frontendUrl: string, options: {
   geminiApiKey?: string;
   jwtSecret?: string;
   googleClientId?: string;
+  googleRedirectUri?: string;
   bypassGuestLimit?: boolean;
   payments?: PaymentConfig;
   trustProxyHops?: number;
@@ -41,7 +42,7 @@ export function createApp(frontendUrl: string, options: {
   app.use("/api/export", createExportRouter());
   app.use("/api/scans", createScansRouter(auth));
   app.use(express.json({ limit: "8kb" }));
-  app.use("/api/auth", createAuthRouter(auth, bypass, frontendOrigins, options.googleClientId));
+  app.use("/api/auth", createAuthRouter(auth, bypass, frontendOrigins, options.googleClientId, options.googleRedirectUri));
 
   app.get("/api/health", (_request, response) => {
     response.set("Cache-Control", "no-store").json({

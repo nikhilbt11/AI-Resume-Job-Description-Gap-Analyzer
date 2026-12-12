@@ -1,12 +1,13 @@
 import type { AccountSession, AccountUser, SavedReview, SavedScan, ScanListItem } from "../../shared/account.js";
 import type { FinalResumePayload } from "../../shared/resume-export.js";
 import { isFinalResumePayload } from "../../backend/src/services/resume-layout";
-import { ApiError, refreshSession, request } from "./api";
+import { API_BASE_URL, ApiError, refreshSession, request } from "./api";
 import { isSession, isUser, readSession, sameLogin, writeSession } from "./account-session";
 import { isAnalysisResult, isRecord } from "./analysis";
 import { isTailoredResumeResult } from "./tailor";
 
 export const freeTrialLimitMessage = "Free trial credits already claimed on this device. Purchase a credit pack to continue.";
+const oauthStateKey = "resume-gap.oauth-state";
 const deviceKey = "resume-gap.signup-device";
 const reviewWrites = new Map<string, { pending: SavedReview | undefined; done: Promise<void> }>();
 
@@ -54,6 +55,38 @@ export async function authenticateWithGoogle(idToken: string, signal: AbortSigna
     body: JSON.stringify({ idToken }),
   });
   if (!isSession(data)) throw new Error("Unexpected sign-in response.");
+  return data;
+}
+
+export function beginGoogleOAuth() {
+  const clientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID?.trim();
+  if (!clientId) throw new Error("Google sign-in is currently unavailable.");
+  const state = crypto.randomUUID();
+  localStorage.setItem(oauthStateKey, state);
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: process.env.NEXT_PUBLIC_GOOGLE_REDIRECT_URI?.trim() || "http://localhost:3000/login/callback",
+    response_type: "code",
+    scope: "openid email profile",
+    state,
+    prompt: "select_account",
+  });
+  window.location.assign("https://accounts.google.com/o/oauth2/v2/auth?" + params.toString());
+}
+
+export async function completeGoogleOAuth(code: string, state: string | null, signal: AbortSignal, existingToken?: string) {
+  if (!state || localStorage.getItem(oauthStateKey) !== state) {
+    throw new Error("The Google sign-in request expired. Start again.");
+  }
+  const data = await request(API_BASE_URL + "/api/auth/google/callback", signal, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(existingToken ? authorized(existingToken) : {}) },
+    body: JSON.stringify({ code }),
+  });
+  if (!isSession(data)) throw new Error("Unexpected sign-in response.");
+  localStorage.removeItem(oauthStateKey);
+  localStorage.removeItem("rg_guest_mode");
+  writeSession(data);
   return data;
 }
 

@@ -101,6 +101,7 @@ JSON responses use the envelope `{ success: boolean, message: string, data?: unk
 | Implemented | `POST /api/tailor` | JSON with the original `scanId`, `chunks`, `jdSummary`, `matchedKeywords`, and `missingKeywords` | Structured resume, evidence, projected score, and optional saved scan ID and live credits |
 | Retired | `POST /api/auth/register` or `POST /api/auth/login` | Legacy endpoints | `410 Gone` with Google sign-in guidance |
 | Implemented | `POST /api/auth/google` | JSON Google ID token, plus an existing ResumeGap bearer token for session-based linking | 15-minute access token and profile, with a 30-day refresh cookie |
+| Implemented | `POST /api/auth/google/callback` | Google OAuth authorization code from `/login/callback` | Exchanges the code, sets the refresh cookie, and returns the access token and profile |
 | Implemented | `POST /api/auth/refresh` | `rg_refresh_token` cookie | Fresh access token and current profile and credits |
 | Implemented | `POST /api/auth/logout` | `rg_refresh_token` cookie when available | Revokes the refresh session and clears its cookie |
 | Implemented | `GET /api/auth/me` | Account bearer token | User profile and live credit balance |
