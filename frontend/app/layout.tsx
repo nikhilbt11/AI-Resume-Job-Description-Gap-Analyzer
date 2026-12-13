@@ -6,6 +6,9 @@ import "@fontsource/carlito/latin-400.css";
 import "@fontsource/carlito/latin-700.css";
 import "./globals.css";
 import { siteUrl } from "../lib/site-url";
+import { ThemeToggle } from "../components/theme-toggle";
+
+const themeScript = `(() => { try { const saved = localStorage.getItem("resume-gap.theme"); const dark = saved === "dark" || (!saved && matchMedia("(prefers-color-scheme: dark)").matches); document.documentElement.dataset.theme = dark ? "dark" : "light"; document.documentElement.style.colorScheme = dark ? "dark" : "light"; } catch {} })()`;
 
 export const metadata: Metadata = {
   metadataBase: siteUrl,
@@ -19,8 +22,9 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
-      <body>{children}</body>
+    <html lang="en" suppressHydrationWarning>
+      <head><script dangerouslySetInnerHTML={{ __html: themeScript }} /></head>
+      <body><ThemeToggle />{children}</body>
     </html>
   );
 }
