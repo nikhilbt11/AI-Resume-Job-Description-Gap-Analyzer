@@ -197,7 +197,8 @@ export function createRagAnalyzer(apiKey: string | undefined) {
     if (mode === "general") {
       const benchmark = generalBenchmark(chunks);
       onScoring();
-      const baselineAudit = computeGeneralAudit(chunks, benchmark.jdSummary);
+      const baselineAudit = computeGeneralAudit(chunks, { ...benchmark.jdSummary, targetRoleTitle: benchmark.roleTitle });
+      baselineAudit.targetRoleTitle = benchmark.roleTitle;
       return { ...benchmark, baselineAudit, baselineScore: baselineAudit.totalScore,
         matchedKeywords: baselineAudit.matchedKeywords, missingKeywords: baselineAudit.missingKeywords };
     }

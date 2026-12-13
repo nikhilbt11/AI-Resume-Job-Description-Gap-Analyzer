@@ -626,15 +626,17 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   const skillKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
   const groups = originalSkillGroups(input.chunks);
   const preserved = new Set(groups.flatMap(({ items }) => items.map(skillKey)));
-  for (const { category, items } of originalCategories) {
-    for (const item of items) {
-      const key = skillKey(item);
-      const isPartial = groups.some((group) => group.items.some((skill) => keywordPattern(item).test(comparisonText(skill))));
-      if (preserved.has(key) || isPartial) continue;
-      const group = groups.find((group) => skillKey(group.category) === skillKey(category));
-      if (group) group.items.push(item);
-      else groups.push({ category, items: [item] });
-      preserved.add(key);
+  if (input.mode !== "general") {
+    for (const { category, items } of originalCategories) {
+      for (const item of items) {
+        const key = skillKey(item);
+        const isPartial = groups.some((group) => group.items.some((skill) => keywordPattern(item).test(comparisonText(skill))));
+        if (preserved.has(key) || isPartial) continue;
+        const group = groups.find((group) => skillKey(group.category) === skillKey(category));
+        if (group) group.items.push(item);
+        else groups.push({ category, items: [item] });
+        preserved.add(key);
+      }
     }
   }
 
@@ -681,6 +683,34 @@ function applySuggestions(chunks: ResumeChunk[], items: TailoredText[], skills: 
   });
   if (skills.length) projected.push({ id: "suggested-skills", section: "Skills", content: skills.join(", ") });
   return projected;
+}
+
+function effectiveChangesPresent(items: TailoredText[], suggestedSkills: string[]) {
+  return suggestedSkills.length > 0 || items.some(({ original, rewritten }) => substantiveChange(original, rewritten));
+}
+
+function generalPillarRegressed(baselineAudit: AtsAudit, projectedAudit: AtsAudit) {
+  const baselineById = new Map(baselineAudit.pillars.map(({ id, score }) => [id, score]));
+  const pillarRegressed = projectedAudit.pillars.some(({ id, score }) => score < (baselineById.get(id) ?? score));
+  return pillarRegressed && projectedAudit.totalScore <= baselineAudit.totalScore;
+}
+
+function restoreBaselineText(resume: Omit<TailoredResumeResult, "baselineAudit" | "projectedAudit" | "baselineScore" | "projectedScore" | "newlyCoveredKeywords">,
+  baselineChunks: ResumeChunk[]) {
+  const baselineById = new Map(baselineChunks.map(({ id, content }) => [id, content]));
+  const restore = <T extends TailoredText>(item: T): T => {
+    if (!item.source) return { ...item, rewritten: item.original };
+    const source = baselineById.get(item.source.chunkId);
+    if (source === undefined) return { ...item, rewritten: item.original };
+    return { ...item, rewritten: source.slice(item.source.start, item.source.end) };
+  };
+  return {
+    ...resume,
+    summary: restore(resume.summary),
+    experience: resume.experience.map((entry) => ({ ...entry, bullets: entry.bullets.map(restore) })),
+    projects: resume.projects.map((entry) => ({ ...entry, links: entry.links ?? [], bullets: entry.bullets.map(restore) })),
+    skills: { ...resume.skills, originalCategories: originalSkillGroups(baselineChunks), suggestedAdditions: [], evidence: [] },
+  };
 }
 
 function openingActionVerb(text: string) {
@@ -875,21 +905,36 @@ export function createTailorService(apiKey: string | undefined) {
         rewritten: items.filter(({ original, rewritten }) => substantiveChange(original, rewritten)).length,
       });
       const projected = applySuggestions(input.chunks, items, resume.skills.suggestedAdditions);
+      const hasEffectiveChanges = effectiveChangesPresent(items, resume.skills.suggestedAdditions);
       const changed = new Set(projected.filter((chunk, index) => chunk.content !== input.chunks[index]?.content).map(({ id }) => id));
       stage = "projected scoring";
-      const projectedAudit = input.mode === "general" ? computeGeneralAudit(resumeDocumentChunks({
-        contactInfo: resume.contactInfo, summary: resume.summary.rewritten, skills: resume.skills.originalCategories,
-        experience: resume.experience.map(({ role, company, duration, bullets }) =>
-          ({ role, company, duration, bullets: bullets.map(({ rewritten }) => rewritten) })),
-        projects: resume.projects.map(({ name, links, techStack, bullets }) =>
-          ({ name, links, techStack, bullets: bullets.map(({ rewritten }) => rewritten) })),
-        education: input.chunks.filter(({ section }) => section === "Education").flatMap(({ content }) => content.split("\n")),
-      }), input.jdSummary) : changed.size ? await scoreResumeAudit(client, input.jdSummary, roleTitle, projected, signal) : baselineAudit;
+      let projectedResume = resume;
+      let projectedAudit: AtsAudit;
+      if (!hasEffectiveChanges) {
+        // Reconstructing a resume can change parser grouping even when grounding accepted nothing.
+        // In that case the parsed baseline is the only authoritative benchmark.
+        projectedAudit = baselineAudit;
+      } else if (input.mode === "general") {
+        projectedAudit = computeGeneralAudit(resumeDocumentChunks({
+          contactInfo: resume.contactInfo, summary: resume.summary.rewritten, skills: resume.skills.originalCategories,
+          experience: resume.experience.map(({ role, company, duration, bullets }) =>
+            ({ role, company, duration, bullets: bullets.map(({ rewritten }) => rewritten) })),
+          projects: resume.projects.map(({ name, links, techStack, bullets }) =>
+            ({ name, links, techStack, bullets: bullets.map(({ rewritten }) => rewritten) })),
+          education: input.chunks.filter(({ section }) => section === "Education").flatMap(({ content }) => content.split("\n")),
+        }), { ...input.jdSummary, targetRoleTitle: baselineAudit.targetRoleTitle ?? roleTitle });
+        if (generalPillarRegressed(baselineAudit, projectedAudit)) {
+          projectedResume = restoreBaselineText(resume, input.chunks);
+          projectedAudit = baselineAudit;
+        }
+      } else {
+        projectedAudit = changed.size ? await scoreResumeAudit(client, input.jdSummary, roleTitle, projected, signal) : baselineAudit;
+      }
       const previouslyMissing = new Set(termsWithoutKeywordEvidence.map(comparisonText));
       const newlyCoveredKeywords = projectedAudit.matchedKeywords.map(({ keyword }) => keyword)
         .filter((keyword) => previouslyMissing.has(comparisonText(keyword)));
 
-      return { ...resume, baselineAudit, projectedAudit, baselineScore: baselineAudit.totalScore, projectedScore: projectedAudit.totalScore, newlyCoveredKeywords };
+      return { ...projectedResume, baselineAudit, projectedAudit, baselineScore: baselineAudit.totalScore, projectedScore: projectedAudit.totalScore, newlyCoveredKeywords };
     } catch (error) {
       // API error bodies and model output can contain resume text or credentials.
       if (!signal.aborted) console.error("[tailor] Gemini tailoring failed", {

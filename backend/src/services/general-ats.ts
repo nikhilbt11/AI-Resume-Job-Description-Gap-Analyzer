@@ -55,7 +55,7 @@ export function engineeringEvidence(bullet: string, hasSkill: boolean) {
   return { structured, measured, scoped: scoped || impact, credit };
 }
 
-export function computeGeneralAudit(chunks: ResumeChunk[], benchmark: JdSummary): AtsAudit {
+export function computeGeneralAudit(chunks: ResumeChunk[], benchmark: JdSummary & { targetRoleTitle?: string }): AtsAudit {
   const lines = [...new Set(chunks.filter(({ section }) => workSection(section)).flatMap(({ content }) => content.split("\n")))];
   const skills = originalSkillGroups(chunks);
   const distinctSkills = [...new Set(skills.flatMap(({ items }) => items.map((skill) => skill.toLowerCase())))];
@@ -125,5 +125,6 @@ export function computeGeneralAudit(chunks: ResumeChunk[], benchmark: JdSummary)
       score: Math.round(100 * proportion(checks.filter(([, pass]) => pass).length, checks.length)), detail: "Checks contact, structure, dates, text cleanup, and summary." },
   ];
   return { totalScore: Math.round(pillars.reduce((sum, { score, weight }) => sum + score * weight / 100, 0)),
+    targetRoleTitle: benchmark.targetRoleTitle,
     pillars, hygieneChecks, matchedKeywords, missingKeywords, knockoutAlerts: [], numericImpactMetrics: quantified };
 }

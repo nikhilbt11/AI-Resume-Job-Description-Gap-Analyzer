@@ -28,6 +28,8 @@ export type AtsPillar = { id: AtsPillarId; label: string; weight: number; score:
 export type AtsHygieneCheck = { label: string; status: "pass" | "warn"; detail: string };
 export type AtsAudit = {
   totalScore: number;
+  /** The benchmark role selected for a general-readiness audit. */
+  targetRoleTitle?: string;
   numericImpactMetrics?: number;
   pillars: AtsPillar[];
   hygieneChecks: AtsHygieneCheck[];
