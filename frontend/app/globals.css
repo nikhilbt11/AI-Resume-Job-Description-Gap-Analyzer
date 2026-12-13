@@ -986,6 +986,7 @@ a.keyword-pill:hover { text-decoration: underline; }
 }
 @media (max-width: 767px) {
   :root { --header-height: 56px; }
+  body:has(.site-header) .intro { padding-top: 5.5rem; }
   .nav-inner { min-height: 56px; height: 56px; gap: .5rem; padding-block: 0; }
   .site-navigation, .nav-actions { display: none; }
   .mobile-actions { display: flex; margin-left: auto; }
