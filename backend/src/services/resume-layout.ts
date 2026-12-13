@@ -59,7 +59,7 @@ export function contactParts(contact: FinalResumePayload["contactInfo"]): Contac
 }
 
 export function cleanBullet(value: string) {
-  const text = value.trim().replace(/^(?:(?:[•●▪◦‣]\s*|[-*]\s+|\d{1,3}[.)]\s+))+/u, "").trim();
+  const text = value.trim().replace(/^(?:(?:[•●▪◦‣\u2022\u2023\u25cf\u25aa\u25e6\u2043\uF06C\uF0EC\uF0B7\uF0D8\uF0A7\uF0FC]\s*|[-*]\s+|\d{1,3}[.)]\s+))+/u, "").trim();
   return cleanResumeLine(text);
 }
 

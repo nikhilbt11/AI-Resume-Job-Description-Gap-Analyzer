@@ -218,7 +218,7 @@ export function TailorWorkspace({ analysis, token, saved, guest, initialTab, onC
   const [tab, setTab] = useState<ScanTab>(startResult ? initialTab ?? guest?.tab ?? "review" : "gap");
   const [result, setResult] = useState<TailoredResumeResult | null>(() => startResult ? cleanSuggestedSkills(startResult) : null);
   const [review, setReview] = useState<ResumeReview | null>(() => result ?
-    buildReview(result, analysis.chunks, startReview?.decisions, startReview?.selectedSkills) : null);
+    buildReview(result, analysis.chunks, startReview?.decisions, startReview?.selectedSkills, analysis.parsedResume) : null);
   const [savedId, setSavedId] = useState(saved?.id);
   const [studioDraft, setStudioDraft] = useState<FinalResumePayload | undefined>(saved?.draft ?? guest?.draft);
   const [storedDraft, setStoredDraft] = useState<FinalResumePayload | undefined>(saved?.draft);
@@ -275,7 +275,7 @@ export function TailorWorkspace({ analysis, token, saved, guest, initialTab, onC
       setResult(tailored);
       setSavedId(tailored.savedScanId);
       onComplete(tailored);
-      setReview(buildReview(tailored, analysis.chunks));
+      setReview(buildReview(tailored, analysis.chunks, {}, tailored.skills.suggestedAdditions, analysis.parsedResume));
       changeTab("review");
     } catch (failure) {
       if (!controller.signal.aborted) {
@@ -313,12 +313,12 @@ export function TailorWorkspace({ analysis, token, saved, guest, initialTab, onC
       ) : tab === "review" && result && review ? (
         <DiffReview result={result} review={review}
           onDecision={(id, decision) => commitReview(buildReview(result, analysis.chunks,
-            { ...review.decisions, [id]: decision }, review.selectedSkills))}
+            { ...review.decisions, [id]: decision }, review.selectedSkills, analysis.parsedResume))}
           onSkill={(keyword, selected) => commitReview(buildReview(result, analysis.chunks,
-            review.decisions, selected ? [...review.selectedSkills, keyword] : review.selectedSkills.filter((item) => item !== keyword)))}
+            review.decisions, selected ? [...review.selectedSkills, keyword] : review.selectedSkills.filter((item) => item !== keyword), analysis.parsedResume))}
           onBulk={(useSuggestions) => commitReview(buildReview(result, analysis.chunks,
             useSuggestions ? {} : Object.fromEntries(reviewItems(result).map(({ id }) => [id, { mode: "original" }])),
-            useSuggestions ? result.skills.suggestedAdditions : []))}
+            useSuggestions ? result.skills.suggestedAdditions : [], analysis.parsedResume))}
         />
       ) : (
         <>

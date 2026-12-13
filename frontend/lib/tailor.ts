@@ -1,4 +1,4 @@
-import type { ResumeChunk, SourceRange, TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
+import type { ParsedResume, ResumeChunk, SourceRange, TailoredResumeResult, TailoredText } from "../../shared/tailor.js";
 import type { FinalResumePayload } from "../../shared/resume-export.js";
 import { normalizeRoleDates, substantiveChange } from "../../backend/src/services/resume-hygiene";
 import { isAtsAudit, isRecord } from "./analysis";
@@ -81,6 +81,7 @@ export function buildReview(
   chunks: ResumeChunk[],
   decisions: Decisions = {},
   selectedSkills = result.skills.suggestedAdditions,
+  parsedResume?: ParsedResume,
 ) {
   const items = reviewItems(result);
   const text = (item: TailoredText) => resolvedText(item, decisions[item.id]);
@@ -112,6 +113,7 @@ export function buildReview(
     })),
     skills: { categories: result.skills.originalCategories, additions: selectedSkills },
     sections,
+    parsedResume,
   };
 
   return {
@@ -134,6 +136,7 @@ export function finalResumePayload(draft: ResumeReview["finalResumeState"]): Fin
       .map(({ content }) => ({ category: "", items: content.split(/[\n,;]/).map((item) => item.trim()).filter(Boolean) }));
   const existingSkills = new Set(categories.flatMap(({ items }) => items.map((item) => item.trim().toLowerCase())));
   const additions = draft.skills.additions.filter((item) => !existingSkills.has(item.trim().toLowerCase()));
+  const canonical = draft.parsedResume;
   return {
     contactInfo: draft.contactInfo,
     summary: draft.summary,
@@ -142,10 +145,11 @@ export function finalResumePayload(draft: ResumeReview["finalResumeState"]): Fin
     projects: draft.projects.map(({ name, techStack, links, bullets }) =>
       ({ name, techStack, ...(links?.length ? { links } : {}), bullets: bullets.map(({ text }) => text) })),
     skills: additions.length ? [...categories, { category: "Additional skills", items: additions }] : categories,
-    education: sectionLines("Education").map(normalizeRoleDates),
-    certifications: sectionLines("Certifications"),
+    education: canonical?.education.map(({ degree, institution, dateRange, grade }) =>
+      normalizeRoleDates([degree, institution, dateRange, grade].filter(Boolean).join(" | "))) ?? sectionLines("Education").map(normalizeRoleDates),
+    certifications: canonical?.certifications ?? sectionLines("Certifications"),
     activities: sectionLines("Extra-Curricular Activities"),
-    achievements: sectionLines("Achievements"),
+    achievements: canonical?.achievements ?? sectionLines("Achievements"),
     additionalInformation: sectionLines("Additional Information"),
   };
 }

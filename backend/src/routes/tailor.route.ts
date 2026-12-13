@@ -92,10 +92,10 @@ export function createTailorRouter(scans: ScanRegistry, quota: GuestQuota, gemin
       if ("guestId" in owner) finishGuest = quota.reserveTailor(owner.guestId, request.ip, body.scanId);
       const tailored = await tailor(body, baselineAudit, roleTitle, controller.signal);
       controller.signal.throwIfAborted();
-      const { scanId, chunks, jdSummary, matchedKeywords, missingKeywords, mode } = body;
+      const { scanId, chunks, parsedResume, jdSummary, matchedKeywords, missingKeywords, mode } = body;
       const data = userId && account
         ? await saveScan(userId, {
-          scanId, mode, chunks, jdSummary, matchedKeywords, missingKeywords, roleTitle, baselineScore: baselineAudit.totalScore, baselineAudit,
+          scanId, mode, chunks, parsedResume, jdSummary, matchedKeywords, missingKeywords, roleTitle, baselineScore: baselineAudit.totalScore, baselineAudit,
         }, account.jdText, account.companyOrTag, tailored, bypass)
         : tailored;
       completed = true;

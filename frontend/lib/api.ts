@@ -218,12 +218,12 @@ export async function submitAnalysis(
 }
 
 export function submitTailoring(input: TailorRequest, signal: AbortSignal, token?: string): Promise<TailorCompletion> {
-  const { scanId, mode, chunks, jdSummary, missingKeywords, matchedKeywords } = input;
+  const { scanId, mode, chunks, parsedResume, jdSummary, missingKeywords, matchedKeywords } = input;
   return withTimeout(signal, 100_000, async (requestSignal) => {
     const data = await jsonData(await apiFetch("/api/tailor", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
-      body: JSON.stringify({ scanId, mode, chunks, jdSummary, missingKeywords, matchedKeywords }),
+      body: JSON.stringify({ scanId, mode, chunks, parsedResume, jdSummary, missingKeywords, matchedKeywords }),
       signal: requestSignal,
     }));
     if (!isTailoredResumeResult(data)) throw new Error("The API returned an invalid tailoring result.");

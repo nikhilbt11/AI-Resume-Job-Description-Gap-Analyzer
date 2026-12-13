@@ -55,7 +55,8 @@ const maxChunks = 64;
 const maxChunkLength = 850;
 const minChunkLength = 100;
 const overlapLength = 120;
-export const resumeBulletMarker = /^(?:[•●▪◦‣\u2022\u2023\u25cf\u25aa\u25e6\u2043]\s*|[-*]\s+|\d{1,3}[.)]\s+)/u;
+// Common private-use bullets emitted by Word, Canva, and PDF font mappings.
+export const resumeBulletMarker = /^(?:[•●▪◦‣\u2022\u2023\u25cf\u25aa\u25e6\u2043\uF06C\uF0EC\uF0B7\uF0D8\uF0A7\uF0FC\uF0D7\uF0A9\uF0B2\uF0B3\uF0B4\uF0B5\uF0B6\uF0B8\uF0B9\uF0BA\uF0BB\uF0BC\uF0BD\uF0BE\uF0BF\uF0C0\uF0C1\uF0C2\uF0C3\uF0C4\uF0C5\uF0C6\uF0C7\uF0C8\uF0C9\uF0CA\uF0CB\uF0CC\uF0CD\uF0CE\uF0CF\uF0D0\uF0D1\uF0D2\uF0D3\uF0D4\uF0D5\uF0D6]\s*|[-*]\s+|\d{1,3}[.)]\s+)/u;
 export const resumeActionStart = /^(?:Achieved|Added|Analyzed|Applied|Architected|Assisted|Automated|Built|Collaborated|Configured|Contributed|Coordinated|Created|Deployed|Designed|Developed|Delivered|Documented|Enhanced|Engineered|Established|Followed|Implemented|Improved|Integrated|Introduced|Launched|Led|Leveraged|Maintained|Managed|Migrated|Monitored|Optimized|Organized|Performed|Produced|Reduced|Resolved|Reviewed|Shipped|Spearheaded|Streamlined|Supported|Tested|Tracked|Used|Utilized|Worked|Wrote)\b/iu;
 const inlineBullet = new RegExp("(?<=\\.)\\s+(?=" + resumeActionStart.source.slice(1) + ")", "iu");
 export const contactEmail = /[\w.+-]+@[\w.-]+\.[\p{L}]{2,}/iu;
@@ -405,17 +406,6 @@ function attachProjectLinks(text: string, urls: string[]) {
   return lines.flatMap((line, index) => [line, ...new Set(attachments.get(index))]).join("\n");
 }
 
-function pairAnnotationUrls(text: string, urls: string[]) {
-  let output = text;
-  for (const url of urls) {
-    const host = URL.parse(url)?.hostname.replace(/^www\./i, "") ?? "";
-    const label = /linkedin\.com/i.test(host) ? linkedinLabel : /github\.com/i.test(host) ? githubLabel : /(?:demo|live|repository|source|portfolio|website|project link)/i;
-    if (!label.test(output) || output.includes(url)) continue;
-    output = output.replace(label, (match) => /linkedin|github/i.test(match) ? match + " | " + url : url);
-  }
-  return output;
-}
-
 const parsedResumeSchema: Schema = {
   type: Type.OBJECT,
   properties: {
@@ -513,9 +503,9 @@ export function parsedResumeChunks(resume: ParsedResume): ResumeChunk[] {
   if (resume.summary) sections.push(["Summary", resume.summary]);
   if (resume.skills.length) sections.push(["Skills", resume.skills.map(({ category, items }) => `${category}: ${items.join(", ")}`).join("\n")]);
   if (resume.experience.length) sections.push(["Experience", resume.experience.map(({ title, company, location, dateRange, bullets }) =>
-    [[title, company, location].filter(Boolean).join(" | "), dateRange, ...bullets.map((bullet) => "â€¢ " + bullet)].filter(Boolean).join("\n")).join("\n")]);
+    [[title, company, location].filter(Boolean).join(" | "), dateRange, ...bullets.map((bullet) => "\u2022 " + bullet)].filter(Boolean).join("\n")).join("\n")]);
   if (resume.projects.length) sections.push(["Projects", resume.projects.map(({ name, role, url, techStack, bullets }) =>
-    [[name, role].filter(Boolean).join(" | "), url, techStack.length ? "Tech Stack: " + techStack.join(", ") : "", ...bullets.map((bullet) => "â€¢ " + bullet)].filter(Boolean).join("\n")).join("\n")]);
+    [[name, role].filter(Boolean).join(" | "), url, techStack.length ? "Tech Stack: " + techStack.join(", ") : "", ...bullets.map((bullet) => "\u2022 " + bullet)].filter(Boolean).join("\n")).join("\n")]);
   if (resume.education.length) sections.push(["Education", resume.education.map(({ degree, institution, dateRange, grade }) => [degree, institution, dateRange, grade].filter(Boolean).join(" | ")).join("\n")]);
   if (resume.certifications.length) sections.push(["Certifications", resume.certifications.join("\n")]);
   if (resume.achievements.length) sections.push(["Achievements", resume.achievements.join("\n")]);
@@ -547,6 +537,21 @@ function uniqueAnnotationUrls(values: unknown[]): string[] {
     if (seen.has(key)) continue;
     seen.add(key);
     output.push(url);
+  }
+  return output;
+}
+
+function fallbackTextWithLinks(text: string, urls: string[]) {
+  let output = text;
+  for (const url of urls) {
+    const parsed = URL.parse(url);
+    const printed = resumeUrls(output).some(({ url: existing }) =>
+      existing?.replace(/\/$/, "").toLowerCase() === url.replace(/\/$/, "").toLowerCase());
+    if (printed || !parsed) continue;
+    const host = parsed.hostname.replace(/^www\./i, "");
+    const label = /linkedin\.com/i.test(host) ? /\blinkedin\b(?!\.com)/i :
+      /github\.com/i.test(host) ? /\bgithub\b(?!\.com)/i : /\b(?:demo|live|repository|source|portfolio|website|project\s+link)\b/i;
+    if (label.test(output)) output = output.replace(label, (match) => /linkedin|github/i.test(match) ? match + " | " + url : url);
   }
   return output;
 }
@@ -609,9 +614,10 @@ async function extractPdf(buffer: Buffer): Promise<PdfExtraction> {
       annotationValues.push(...annotations.flatMap((annotation) => [annotation.url, annotation.unsafeUrl]));
       page.cleanup();
     }
+    // Keep raw text immutable. Annotation destinations are sent separately;
+    // regex-injecting them can corrupt ordinary words and existing URLs.
     text = pageTexts.join("\n\n").trim();
     urls = uniqueAnnotationUrls(annotationValues);
-    text = pairAnnotationUrls(text, urls);
   } catch (error) {
     if (error instanceof HttpError) throw error;
     if (error instanceof PasswordException || /password|encrypted/i.test(error instanceof Error ? error.message : "")) {
@@ -639,7 +645,7 @@ export type ParsedResumeDocument = { parsedResume?: ParsedResume; chunks: Resume
 
 export async function parseResumeDocument(buffer: Buffer, apiKey?: string, signal?: AbortSignal): Promise<ParsedResumeDocument> {
   const extracted = await extractPdf(buffer);
-  const fallback = () => ({ chunks: chunkResume(extracted.text) });
+  const fallback = () => ({ chunks: chunkResume(fallbackTextWithLinks(extracted.text, extracted.urls)) });
   if (!apiKey?.trim()) return fallback();
   try {
     const client = new GoogleGenAI({ apiKey: apiKey.trim(), httpOptions: { timeout: 30_000, retryOptions: { attempts: 1 } } });

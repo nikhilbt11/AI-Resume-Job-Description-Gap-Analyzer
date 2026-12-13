@@ -1,6 +1,6 @@
 import { ApiError, Type, type GoogleGenAI, type Schema } from "@google/genai";
 import type {
-  AtsAudit, ResumeChunk, SourceRange, TailoredBullet, TailoredResumeResult, TailoredText, TailorRequest,
+  AtsAudit, ParsedResume, ResumeChunk, SourceRange, TailoredBullet, TailoredResumeResult, TailoredText, TailorRequest,
 } from "../../contracts/tailor.js";
 import { computeGeneralAudit, engineeringEvidence } from "./general-ats.js";
 import { resumeDocumentChunks } from "./export.service.js";
@@ -683,6 +683,105 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
   };
 }
 
+type TailoredBody = Omit<TailoredResumeResult, "baselineAudit" | "projectedAudit" | "baselineScore" | "projectedScore" | "newlyCoveredKeywords">;
+
+function sourceRangeForCanonicalText(chunks: ResumeChunk[], section: string, value: string): SourceRange | null {
+  const normalized = comparisonText(value);
+  for (const chunk of chunks.filter(({ section: name }) => name === section)) {
+    const exact = chunk.content.indexOf(value);
+    if (exact >= 0) return { chunkId: chunk.id, start: exact, end: exact + value.length };
+    const lines = chunk.content.split("\n");
+    let offset = 0;
+    for (const line of lines) {
+      const marker = line.match(resumeBulletMarker)?.[0] ?? "";
+      const candidate = comparisonText(line.slice(marker.length));
+      if (candidate === normalized || candidate.includes(normalized) || normalized.includes(candidate)) {
+        const start = offset + marker.length;
+        return { chunkId: chunk.id, start, end: offset + line.trimEnd().length };
+      }
+      offset += line.length + 1;
+    }
+  }
+  return null;
+}
+
+function canonicalBullet(
+  chunks: ResumeChunk[], section: string, id: string, value: string,
+): TailoredBullet {
+  return {
+    id, original: value, rewritten: value, reason: "Preserved the original source bullet.", keywordsAdded: [],
+    confidence: "high", source: sourceRangeForCanonicalText(chunks, section, value),
+  };
+}
+
+function canonicalEntryBullets(
+  chunks: ResumeChunk[], section: string, idPrefix: string, sourceBullets: string[], existing: TailoredBullet[],
+) {
+  const unused = [...existing];
+  return sourceBullets.map((source, index) => {
+    const key = comparisonText(source);
+    const matchIndex = unused.findIndex(({ original }) => {
+      const candidate = comparisonText(original);
+      return candidate === key || candidate.includes(key) || key.includes(candidate);
+    });
+    if (matchIndex < 0) return canonicalBullet(chunks, section, idPrefix + "-bullet-" + (index + 1), source);
+    const [match] = unused.splice(matchIndex, 1);
+    return {
+      ...match, id: idPrefix + "-bullet-" + (index + 1), original: source,
+      source: match.source ?? sourceRangeForCanonicalText(chunks, section, source),
+    };
+  });
+}
+
+function restoreCanonicalCompleteness(draft: TailoredBody, input: TailorRequest): TailoredBody {
+  const canonical = input.parsedResume;
+  if (!canonical) return draft;
+  const chunks = parsedResumeChunks(canonical);
+
+  const experience = canonical.experience.map((entry, index) => {
+    const key = comparisonText([entry.title, entry.company].filter(Boolean).join(" "));
+    const match = draft.experience.find(({ role, company }) => {
+      const candidate = comparisonText([role, company].filter(Boolean).join(" "));
+      return candidate && (candidate.includes(key) || key.includes(candidate) ||
+        comparisonText(role).includes(comparisonText(entry.title)) || comparisonText(company).includes(comparisonText(entry.company)));
+    }) ?? draft.experience[index];
+    const id = "experience-" + (index + 1);
+    return {
+      id, role: match?.role || entry.title, company: match?.company || entry.company, duration: match?.duration || entry.dateRange,
+      bullets: canonicalEntryBullets(chunks, "Experience", id, entry.bullets, match?.bullets ?? []),
+    };
+  });
+
+  const projects = canonical.projects.map((entry, index) => {
+    const key = comparisonText(entry.name);
+    const match = draft.projects.find(({ name }) => {
+      const candidate = comparisonText(name);
+      return candidate && (candidate.includes(key) || key.includes(candidate));
+    }) ?? draft.projects[index];
+    const id = "project-" + (index + 1);
+    return {
+      id, name: entry.name, techStack: entry.techStack.length ? entry.techStack : (match?.techStack ?? []),
+      links: entry.url ? [entry.url] : (match?.links ?? []),
+      bullets: canonicalEntryBullets(chunks, "Projects", id, entry.bullets, match?.bullets ?? []),
+    };
+  });
+
+  const summaryRange = sourceRangeForCanonicalText(chunks, "Summary", canonical.summary);
+  const summary = draft.summary.original && draft.summary.source ? draft.summary : {
+    id: "summary", original: canonical.summary, rewritten: canonical.summary,
+    reason: "Preserved the original source summary.", keywordsAdded: [], source: summaryRange,
+  };
+  return {
+    ...draft,
+    contactInfo: {
+      name: canonical.contact.fullName, email: canonical.contact.email, phone: canonical.contact.phone,
+      location: canonical.contact.location, links: canonical.contact.links.map(({ url }) => url).filter(Boolean),
+    },
+    summary, experience, projects,
+    skills: { ...draft.skills, originalCategories: canonical.skills },
+  };
+}
+
 function applySuggestions(chunks: ResumeChunk[], items: TailoredText[], skills: string[]) {
   const projected = chunks.map((chunk) => {
     const edits = items.flatMap((item) => item.source?.chunkId === chunk.id && substantiveChange(item.original, item.rewritten)
@@ -886,7 +985,9 @@ export function createTailorService(apiKey: string | undefined) {
       }
       assertProposal(proposal);
       stage = "grounding";
-      const { items, pending, contexts, jdTerms, protectedText, modelChanges, rejectedChanges, ...resume } = groundProposal(proposal, input, evidence);
+      const grounded = groundProposal(proposal, input, evidence);
+      const { items, pending, contexts, jdTerms, protectedText, modelChanges, rejectedChanges, ...draft } = grounded;
+      const resume = restoreCanonicalCompleteness(draft, input);
       stage = "contextual grounding audit";
       const decisions = await auditRewrites(client, pending, input.chunks, signal);
       let contextualChanges = 0;
