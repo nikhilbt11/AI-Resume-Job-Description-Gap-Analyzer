@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chunkResume } from "../dist/services/parser.service.js";
 import { computeAtsAudit } from "../dist/services/rag.service.js";
+import { resumeDocumentChunks } from "../dist/services/export.service.js";
+import { contactParts } from "../dist/services/resume-layout.js";
 
 test("preserves unheaded categorized skills and variant section headings", () => {
   const chunks = chunkResume(`Mira Example
@@ -37,4 +39,52 @@ test("ATS hygiene explains inferred skills headings", () => {
 
   assert.match(result.hygieneChecks.find(({ label }) => label === "Core Sections").detail,
     /Added missing 'SKILLS' section heading so enterprise ATS parsers index your skills properly\./);
+});
+
+test("keeps TCS bullets, numbered projects, education rows, and one contact phone", () => {
+  const chunks = chunkResume(`Nikhil Bhatt
++91 7310589829 | nikhil@example.com | LinkedIn | GitHub
+SUMMARY
+Frontend developer building web applications.
+Frontend: React.js, Next.js, TypeScript
+State Management: Redux Toolkit, Zustand
+API Integration: REST APIs, Axios
+DevOps & Tools: Docker, Git
+AI Tools: OpenAI
+Other: Agile
+EXPERIENCE
+TCS
+Jan 2021 – Present
+• Built one.
+• Built two.
+• Built three.
+• Built four.
+• Built five.
+• Built six.
+KEY PROJECTS
+1. Betting Platform
+Tech Used: React, Node.js
+• Built betting.
+2. Admin Dashboard System
+Tech Used: React
+• Built dashboard.
+3. Real-Time Chat Application
+Tech Used: Socket.io
+• Built chat.
+EDUCATION
+BCA (CGPA: 9.15) | 2020 | Shri Guru Ram Rai University
+Class XII (CBSE) | 73.8% | 2016
+Class X (CBSE) | CGPA: 7.6 | 2014`);
+  const experience = chunks.find(({ section }) => section === "Experience").content;
+  const projects = chunks.find(({ section }) => section === "Projects").content;
+  const education = chunks.find(({ section }) => section === "Education").content.split("\n");
+  assert.equal((experience.match(/Built \w+\./g) ?? []).length, 6);
+  for (const title of ["1. Betting Platform", "2. Admin Dashboard System", "3. Real-Time Chat Application"]) assert.match(projects, new RegExp(title));
+  assert.equal(education.length, 3);
+
+  const contact = contactParts({ phone: "+91 7310589829 | +91 7310589829", email: "nikhil@example.com", location: "Dehradun", links: ["https://github.com/nikhil", "https://github.com/nikhil"] });
+  assert.equal(contact.filter(({ text }) => text.includes("7310589829")).length, 1);
+  const exported = resumeDocumentChunks({ contactInfo: { name: "Nikhil Bhatt", phone: "+91 7310589829 | +91 7310589829", email: "nikhil@example.com", location: "Dehradun", links: [] }, summary: "Frontend developer", skills: [], experience: [], projects: [], education: education });
+  assert.equal((exported.find(({ section }) => section === "Resume").content.match(/7310589829/g) ?? []).length, 1);
+  assert.equal(exported.find(({ section }) => section === "Education").content.split("\n").length, 3);
 });

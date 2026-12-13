@@ -2,6 +2,7 @@ import type { ResumeChunk } from "../../contracts/tailor.js";
 
 export const durationBadge = /^\d+\s*(?:days?|months?)$/i;
 const fragment = /\s*\|\s*(?:%|grade(?:\s*:)?)\s*(?=\||$)/gi;
+const contactEmail = /[\w.+-]+@[\w.-]+\.[\p{L}]{2,}/iu;
 
 export function cleanResumeLine(value: string) {
   const line = normalizeResumeArtifacts(value.trim()
@@ -70,6 +71,16 @@ export function urlParts(value: string): ContactPart[] {
 }
 
 export const resumeUrls = (text: string) => urlParts(text).filter((part) => part.url);
+
+export function contactValueKey(value: string) {
+  const text = value.trim();
+  if (!text) return "";
+  if (contactEmail.test(text)) return "email:" + text.match(contactEmail)?.[0].toLowerCase();
+  const digits = text.replace(/\D/g, "");
+  if (digits.length >= 9 && digits.length <= 15 && /^[+\d ().-]+$/.test(text)) return "phone:" + digits;
+  const url = resumeUrls(text)[0]?.url;
+  return url ? "url:" + url.replace(/^(?:https?:\/\/)(?:www\.)?/i, "").replace(/\/$/, "").toLowerCase() : "text:" + text.replace(/\s+/g, " ").toLowerCase();
+}
 
 export function distinctUrls(text: string) {
   const seen = new Set<string>();

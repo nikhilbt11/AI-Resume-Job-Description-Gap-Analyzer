@@ -51,7 +51,7 @@ const maxChunks = 64;
 const maxChunkLength = 850;
 const minChunkLength = 100;
 const overlapLength = 120;
-export const resumeBulletMarker = /^(?:[•●▪◦‣]\s*|[-*]\s+|\d{1,3}[.)]\s+)/u;
+export const resumeBulletMarker = /^(?:[•●▪◦‣\u2022\u2023\u25cf\u25aa\u25e6\u2043]\s*|[-*]\s+|\d{1,3}[.)]\s+)/u;
 export const resumeActionStart = /^(?:Achieved|Added|Analyzed|Applied|Architected|Assisted|Automated|Built|Collaborated|Configured|Contributed|Coordinated|Created|Deployed|Designed|Developed|Delivered|Documented|Enhanced|Engineered|Established|Followed|Implemented|Improved|Integrated|Introduced|Launched|Led|Leveraged|Maintained|Managed|Migrated|Monitored|Optimized|Organized|Performed|Produced|Reduced|Resolved|Reviewed|Shipped|Spearheaded|Streamlined|Supported|Tested|Tracked|Used|Utilized|Worked|Wrote)\b/iu;
 const inlineBullet = new RegExp("(?<=\\.)\\s+(?=" + resumeActionStart.source.slice(1) + ")", "iu");
 export const contactEmail = /[\w.+-]+@[\w.-]+\.[\p{L}]{2,}/iu;
@@ -64,15 +64,24 @@ const repeatedDuration = /(\s+(\d+(?:\.\d+)?\s+(?:days?|weeks?|months?|years?)))
 const legacyYearRange = /\b(?:19|20)\d{2}\s*(?:[-‐‑–—−]|to)\s*(?:(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}|present|current)\b/i;
 const techStackLine = /^(?:tech(?:nology)? stack|technologies used|tools used|technologies(?=\s*:|$)|stack(?=\s*:|$))\b/i;
 const titleWords = /^[\p{Lu}][\p{L}\p{N}+#.'()/&-]*(?:\s+(?:\(?[\p{Lu}\p{N}][\p{L}\p{N}+#.'()/&-]*|and|of|for|at|in|the|with)){1,11}$/u;
+const numberedProject = /^\d{1,2}[.)]\s+[^.!?]{2,100}$/u;
+const projectDetailLine = /^(?:tech(?:nology)?\s+used|project\s+link|live\s+demo|repository)\s*:/i;
+
+function numberedProjectHeading(line: string, nextLine = "") {
+  return numberedProject.test(line) && (techStackLine.test(nextLine) || projectDetailLine.test(nextLine) ||
+    resumeBulletMarker.test(nextLine) || resumeActionStart.test(nextLine));
+}
 
 export function resumeEntryHeading(line: string, nextLine = "", section = "Resume") {
   if (!jobSections.includes(section)) return false;
-  if (!line || resumeBulletMarker.test(line) || resumeActionStart.test(line) || techStackLine.test(line) ||
+  if (!line || (resumeBulletMarker.test(line) && !(section === "Projects" && numberedProjectHeading(line, nextLine))) || resumeActionStart.test(line) || techStackLine.test(line) ||
       /^(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}\s*(?:[-‐‑–—−]|to)\s*/i.test(line) ||
       /^present$/i.test(line) || (roleDateRange.exec(line)?.index === 0) ||
       resumeUrls(line).some(({ text }) => line.startsWith(text)) || /^links?\s*:/i.test(line)) return false;
   return /\s+[-–—]\s+|\|/u.test(line) || /\(professional project\)/i.test(line) ||
-    techStackLine.test(nextLine) || (!/[.!?]$/.test(line) && titleWords.test(line)) ||
+    (section === "Projects" && numberedProjectHeading(line, nextLine)) || techStackLine.test(nextLine) ||
+    (section !== "Projects" && roleDateRange.test(nextLine) && /^[\p{Lu}][\p{L}\p{N}+#.'()/&-]{1,39}$/u.test(line)) ||
+    (!/[.!?]$/.test(line) && titleWords.test(line)) ||
     (section === "Projects" && (duration.test(line) ||
       (/^[\p{Lu}][\p{L}\p{N}.+-]*[\p{L}\p{N}]$/u.test(line) &&
         (resumeBulletMarker.test(nextLine) || resumeActionStart.test(nextLine) ||
@@ -139,11 +148,11 @@ function normalizeParagraphs(lines: string[], section: string): string {
       continue;
     }
     const text = section === "Projects" && !resumeBulletMarker.test(line) ? collapseProjectHeader(line) : line;
-    const marker = resumeBulletMarker.test(text);
-    const contact = (section === "Resume" || section === "Summary") && isContactRow(text);
     let nextIndex = index + 1;
     while (nextIndex < sourceLines.length && !sourceLines[nextIndex]) nextIndex++;
-    const entryBoundary = !marker && (section === "Skills" || projectDetailLine.test(text) || text !== line || supplementaryEntry(text, section) ||
+    const marker = resumeBulletMarker.test(text) && !(section === "Projects" && numberedProjectHeading(text, sourceLines[nextIndex]));
+    const contact = (section === "Resume" || section === "Summary") && isContactRow(text);
+    const entryBoundary = !marker && (section === "Skills" || section === "Education" || projectDetailLine.test(text) || text !== line || supplementaryEntry(text, section) ||
       resumeUrls(text).some((part) => text === part.text) ||
       resumeEntryBoundary(text, sourceLines[nextIndex], section));
     const newBullet = marker || (!entryBoundary && resumeActionStart.test(text) &&
@@ -199,13 +208,11 @@ function sectionHeading(line: string) {
   return headings.get(line.split(":", 1)[0].replace(/\s*:\s*$/, "").trim().toLowerCase().replace(/[-‐‑–]+/g, " ").replace(/\s+/g, " "));
 }
 
-const skillCategoryLine = /^[\p{L}][\p{L}\p{N} &/+.-]{0,39}:\s*[^:]+(?:[,;|]\s*[^:]+)+$/u;
+const skillCategoryLine = /^[\p{L}][\p{L}\p{N} &/+.-]{0,39}:\s*[^:]+$/u;
 const technicalListLine = /^(?=.*(?:[,|;].*){1,})(?!.*[.!?]\s*$)(?:[\p{L}\p{N}+#./&(),;|\\' -]+)$/u;
 const dateRangeLine = (line: string) => roleDateRange.test(line) ||
   /\b(?:19|20)\d{2}\s*(?:[-‐‑–—]|to)\s*(?:(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}|present|current|ongoing|now)\b/i.test(line);
 const projectMarkerLine = /^(?:\d{1,2}[.)]\s+|(?:tech(?:nology)?\s+used|project\s+link|live\s+demo|repository)\s*:)/i;
-const projectDetailLine = /^(?:tech(?:nology)?\s+used|project\s+link|live\s+demo|repository)\s*:/i;
-
 type ParsedSection = { name: string; lines: string[]; inferred?: boolean };
 
 function implicitSections(section: ParsedSection): ParsedSection[] {

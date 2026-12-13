@@ -236,7 +236,9 @@ function phrasingExamples(input: TailorRequest) {
 function completeSummaryCoverage(
   summary: TailoredText, contextGaps: string[], projected: ResumeChunk[], input: TailorRequest,
 ) {
-  if (!summary.source) return;
+  // Categorized skills already have an indexed destination. Do not duplicate them
+  // in the summary as a generated "Technical skills include ..." footer.
+  if (!summary.source || input.chunks.some(({ section }) => section === "Skills")) return;
   const contextPassages = projected.filter(({ section }) => ["Summary", "Experience", "Work Experience", "Projects"].includes(section))
     .flatMap(({ content }) => requirementPassages(content));
   const unheaded = unheadedSummary(projected);
@@ -448,6 +450,7 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     : null;
   let originalText = originalSummary.text;
   let rewrittenText = rewrittenSummary || originalText;
+  if (input.chunks.some(({ section }) => section === "Skills")) rewrittenText = stripSkillsFooter(rewrittenText);
   const introduction = unheadedSummary(input.chunks);
   if (introduction && (!summarySource || summarySource.chunkId === introduction.source.chunkId)) {
     if (summarySource && summarySource.start >= introduction.source.start && summarySource.end <= introduction.source.end) {
@@ -612,11 +615,12 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     return { id, name: stripUrls(name), techStack: [...new Set([...sourceStack, ...techStack])], links, bullets };
   });
 
-  const originalCategories = proposal.skillCategories.flatMap(({ evidence, category, items: listed }) => {
-    const range = locate(chunks, evidence);
+  const originalCategories = proposal.skillCategories.flatMap(({ evidence: skillEvidence, category, items: listed }) => {
+    const range = locate(chunks, skillEvidence);
     if (!range || !inSections(range, ["Skills", "Resume"])) return [];
-    const grounded = listed.filter((skill) => sourceValue(evidence.original, skill));
-    return grounded.length ? [{ category: sourceValue(evidence.original, category) || "Skills", items: grounded }] : [];
+    const grounded = listed.filter((skill) => sourceValue(skillEvidence.original, skill) && evidence.supports(skill) &&
+      !input.missingKeywords.some(({ keyword }) => requirementKey(keyword) === requirementKey(skill) && !evidence.supports(keyword)));
+    return grounded.length ? [{ category: sourceValue(skillEvidence.original, category) || "Skills", items: grounded }] : [];
   });
 
   const skillKey = (value: string) => value.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();

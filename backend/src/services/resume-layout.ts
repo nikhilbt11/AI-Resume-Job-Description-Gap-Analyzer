@@ -1,5 +1,5 @@
 import type { FinalResumePayload, ResumeSection, ResumeStyleConfig } from "../../contracts/resume-export.js";
-import { cleanResumeLine, resumeUrls, type ContactPart } from "./resume-hygiene.ts";
+import { cleanResumeLine, contactValueKey, resumeUrls, type ContactPart } from "./resume-hygiene.ts";
 export type { ContactPart } from "./resume-hygiene.ts";
 
 export const sectionLabels: Record<ResumeSection, string> = {
@@ -41,13 +41,21 @@ export function profileKind(value: string) {
 }
 
 export function contactParts(contact: FinalResumePayload["contactInfo"]): ContactPart[] {
-  const basic = [contact.phone, contact.email, contact.location].flatMap((text) => text.trim() ? [{ text: text.trim() }] : []);
-  return [...basic, ...contact.links.flatMap((link) => {
+  const values = [contact.phone, contact.email, contact.location].flatMap((text, index) =>
+    (index === 0 ? text.split(/\s*\|\s*/) : [text]).map((value) => value.trim()).filter(Boolean));
+  const parts = [...values.flatMap((text) => [{ text }]), ...contact.links.flatMap((link) => {
     const value = link.trim();
     if (!value) return [];
     const parts = resumeUrls(value);
     return parts.length ? parts : [{ text: value }];
   })];
+  const seen = new Set<string>();
+  return parts.filter((part) => {
+    const key = contactValueKey(part.text);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export function cleanBullet(value: string) {
