@@ -4,7 +4,7 @@ import type {
 } from "../../contracts/tailor.js";
 import { computeGeneralAudit, engineeringEvidence } from "./general-ats.js";
 import { resumeDocumentChunks } from "./export.service.js";
-import { cleanResumeLine, distinctUrls, normalizeResumeArtifacts, normalizeRoleDates, organizeFlatSkills, originalSkillGroups, roleDateRange, resumeUrls, substantiveChange } from "./resume-hygiene.js";
+import { cleanResumeLine, distinctUrls, mergeRoleTitles, normalizeResumeArtifacts, normalizeRoleDates, organizeFlatSkills, originalSkillGroups, roleDateRange, resumeUrls, substantiveChange } from "./resume-hygiene.js";
 import { HttpError } from "../api.js";
 import {
   cleanProjectTitle, contactEmail, durationBadge, githubLabel, headerExperience, isContactRow, linkedinLabel,
@@ -563,15 +563,26 @@ function groundProposal(proposal: Proposal, input: TailorRequest, evidence: Retu
     jobEntries.push({ heading, job: { heading: { chunkId: chunk.id, original }, role: parts[0], company: parts.slice(1).join(" | "), duration: "", bullets: [] } });
   }
   const experience = jobEntries.sort((a, b) => position(a.heading, b.heading)).flatMap(({ heading, job }, index) => {
-    const role = normalizeResumeArtifacts(sourceValue(job.heading.original, job.role));
-    const company = normalizeResumeArtifacts(sourceValue(job.heading.original, job.company));
+    const nextHeading = allHeadings.find((range) => position(range, heading) > 0 &&
+      (range.chunkId !== heading.chunkId || range.start >= heading.end));
+    const entrySource = input.chunks
+      .filter(({ id, section }) => workSections.includes(section) && (order.get(id) ?? 0) >= (order.get(heading.chunkId) ?? 0) &&
+        (!nextHeading || (order.get(id) ?? 0) <= (order.get(nextHeading.chunkId) ?? 0)))
+      .map(({ id, content }) => content.slice(id === heading.chunkId ? heading.start : 0,
+        id === nextHeading?.chunkId ? nextHeading.start : undefined)).join("\n");
+    const field = (name: string) => entrySource.match(new RegExp("^" + name + "\\s*:\\s*(.+)$", "im"))?.[1]?.trim() ?? "";
+    const sourceRole = field("role");
+    const sourceCompany = field("company");
+    const sourceDuration = field("duration");
+    const role = normalizeResumeArtifacts(mergeRoleTitles(sourceValue(job.heading.original, job.role) || sourceRole, sourceRole));
+    const company = normalizeResumeArtifacts(sourceValue(job.heading.original, job.company) || sourceCompany);
     const date = roleDateRange.exec(job.heading.original.replace(/\n/g, " "))?.[0];
     const headingChunk = chunks.get(heading.chunkId);
     const adjacent = input.chunks[(order.get(heading.chunkId) ?? -1) + 1];
     const following = headingChunk?.content.slice(heading.end).split("\n").map((line) => line.trim()).find(Boolean) ||
       (adjacent?.section === headingChunk?.section ? adjacent?.content.split("\n", 1)[0] : undefined);
     const adjacentDate = following && roleDateRange.exec(following)?.index === 0 ? roleDateRange.exec(following)?.[0] : undefined;
-    const duration = normalizeRoleDates(date ?? adjacentDate ?? sourceValue(job.heading.original, job.duration));
+    const duration = normalizeRoleDates(date ?? adjacentDate ?? sourceDuration ?? sourceValue(job.heading.original, job.duration));
     if (!role && !company) return [];
     const id = "experience-" + (index + 1);
     return [{ id, role, company, duration, bullets: entryBullets(job, heading, id, workSections) }];

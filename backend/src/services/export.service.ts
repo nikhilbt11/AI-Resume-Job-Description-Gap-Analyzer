@@ -80,7 +80,7 @@ function documentLines(resume: FinalResumePayload): ResumeLine[] {
         start(label);
         for (const { name, duration, techStack, links, bullets } of projects) {
           add("title", cleanProjectTitle(name));
-          add("detail", duration ?? "");
+          add("detail", normalizeRoleDates(duration ?? ""));
           links?.forEach((link) => add("detail", link));
           add("detail", techStack.map((item) => item.trim()).filter(Boolean).join(", "), "Tech Stack:");
           bullets.forEach((bullet) => add("bullet", bullet));

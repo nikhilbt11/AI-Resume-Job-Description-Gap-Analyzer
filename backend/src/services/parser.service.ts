@@ -66,6 +66,8 @@ const techStackLine = /^(?:tech(?:nology)? stack|technologies used|tools used|te
 const titleWords = /^[\p{Lu}][\p{L}\p{N}+#.'()/&-]*(?:\s+(?:\(?[\p{Lu}\p{N}][\p{L}\p{N}+#.'()/&-]*|and|of|for|at|in|the|with)){1,11}$/u;
 const numberedProject = /^\d{1,2}[.)]\s+[^.!?]{2,100}$/u;
 const projectDetailLine = /^(?:tech(?:nology)?\s+used|project\s+link|live\s+demo|repository)\s*:/i;
+export const projectEntryLine = /^project\s*:/i;
+const structuredEntryField = /^(?:role|company|duration|key\s+contributions?)\s*:/i;
 
 function numberedProjectHeading(line: string, nextLine = "") {
   return numberedProject.test(line) && (techStackLine.test(nextLine) || projectDetailLine.test(nextLine) ||
@@ -74,6 +76,7 @@ function numberedProjectHeading(line: string, nextLine = "") {
 
 export function resumeEntryHeading(line: string, nextLine = "", section = "Resume") {
   if (!jobSections.includes(section)) return false;
+  if (section === "Projects" && projectEntryLine.test(line)) return true;
   if (!line || (resumeBulletMarker.test(line) && !(section === "Projects" && numberedProjectHeading(line, nextLine))) || resumeActionStart.test(line) || techStackLine.test(line) ||
       /^(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}\s*(?:[-‐‑–—−]|to)\s*/i.test(line) ||
       /^present$/i.test(line) || (roleDateRange.exec(line)?.index === 0) ||
@@ -89,6 +92,7 @@ export function resumeEntryHeading(line: string, nextLine = "", section = "Resum
 }
 
 export function resumeEntryBoundary(line: string, nextLine = "", section = "Resume") {
+  if (structuredEntryField.test(line)) return true;
   return roleDateRange.test(line) || legacyYearRange.test(line) || /\bPresent\b/.test(line) || /^present$/i.test(line) || techStackLine.test(line) ||
     (jobSections.includes(section) && /\s+[-–—]\s+|\|/u.test(line)) ||
     resumeEntryHeading(line, nextLine, section);
@@ -105,7 +109,7 @@ function collapseProjectHeader(text: string) {
 }
 
 export function cleanProjectTitle(text: string) {
-  return collapseProjectHeader(text.trim()).replace(duration, "").trim();
+  return collapseProjectHeader(text.trim()).replace(projectEntryLine, "").replace(duration, "").trim();
 }
 
 export function isContactRow(line: string) {
@@ -294,6 +298,23 @@ function implicitSections(section: ParsedSection): ParsedSection[] {
   return output;
 }
 
+function splitEmbeddedProjects(section: ParsedSection): ParsedSection[] {
+  if (!["Experience", "Work Experience"].includes(section.name) || !section.lines.some((line) => projectEntryLine.test(line))) {
+    return [section];
+  }
+  const experience: string[] = [];
+  const projects: string[] = [];
+  let inProject = false;
+  for (const line of section.lines) {
+    if (projectEntryLine.test(line)) inProject = true;
+    (inProject ? projects : experience).push(line);
+  }
+  return [
+    ...(experience.length ? [{ ...section, lines: experience }] : []),
+    ...(projects.length ? [{ name: "Projects", lines: projects, inferred: true }] : []),
+  ];
+}
+
 export function chunkResume(text: string): ResumeChunk[] {
   const lines = text.normalize("NFC")
     .replace(/\r\n?/g, "\n")
@@ -322,7 +343,7 @@ export function chunkResume(text: string): ResumeChunk[] {
     }
   }
 
-  const inferred = sections.flatMap(implicitSections);
+  const inferred = sections.flatMap(implicitSections).flatMap(splitEmbeddedProjects);
   const chunks = inferred.flatMap(({ name, lines: sectionLines, inferred: wasInferred }) =>
     chunkText(normalizeParagraphs(sectionLines, name), sections.length === 1 ? overlapLength : 0)
       .map((content) => ({ section: name, content, ...(wasInferred ? { inferred: true } : {}) })),

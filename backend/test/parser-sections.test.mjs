@@ -88,3 +88,37 @@ Class X (CBSE) | CGPA: 7.6 | 2014`);
   assert.equal((exported.find(({ section }) => section === "Resume").content.match(/7310589829/g) ?? []).length, 1);
   assert.equal(exported.find(({ section }) => section === "Education").content.split("\n").length, 3);
 });
+
+test("moves structured Project entries out of Experience without losing contribution bullets", () => {
+  const chunks = chunkResume(`EXPERIENCE
+Software Engineer
+Role: Software Engineer - Frontend Developer
+Company: Quantum Horizon Technology
+Duration: Mar 2024 Jun 2026
+Key Contributions:
+• Built the frontend dashboard.
+Project: Betting Platform (Professional Project)
+Role: Software Engineer
+Company: Quantum Horizon Technology
+Duration: Mar 2024 Jun 2026
+Key Contributions:
+• Built betting workflows.
+• Added payment integrations.
+Project: Admin Dashboard System (Professional Project)
+Role: Software Engineer
+Company: Quantum Horizon Technology
+Duration: Jun 2022 Feb 2024
+Key Contributions:
+• Built administrative controls.
+• Improved reporting workflows.`);
+
+  assert.deepEqual(chunks.map(({ section }) => section), ["Experience", "Projects"]);
+  const projects = chunks.find(({ section }) => section === "Projects").content;
+  assert.match(projects, /Project: Betting Platform/);
+  assert.match(projects, /Built betting workflows/);
+  assert.match(projects, /Added payment integrations/);
+  assert.match(projects, /Project: Admin Dashboard System/);
+  assert.match(projects, /Built administrative controls/);
+  assert.match(projects, /Improved reporting workflows/);
+  assert.match(chunks.find(({ section }) => section === "Experience").content, /Role: Software Engineer - Frontend Developer/);
+});

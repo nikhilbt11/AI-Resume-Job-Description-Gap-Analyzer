@@ -47,6 +47,7 @@ test("hygiene parses each source skill and standardizes dates without inventing 
   assert.equal(normalizeRoleDates("January 2021 - November 2023"), "Jan 2021 – Nov 2023");
   assert.equal(normalizeRoleDates("01/2024 to current"), "Jan 2024 – Present");
   assert.equal(normalizeRoleDates("2021 - 2023"), "2021 – 2023");
+  assert.equal(normalizeRoleDates("Mar 2024 Jun 2026"), "Mar 2024 – Jun 2026");
   assert.equal(normalizeResumeArtifacts("production- ready Youtube Github Linkedin Al-powered; Al joined the team."),
     "production-ready YouTube GitHub LinkedIn AI-powered; Al joined the team.");
   assert.equal(normalizeResumeArtifacts("Mar 2024 - Jun 2026; Jan 2021 – Nov 2023"),

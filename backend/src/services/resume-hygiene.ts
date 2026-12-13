@@ -28,7 +28,20 @@ export function substantiveChange(original: string, edited: string) {
   return normalize(original) !== normalize(edited);
 }
 
-export function normalizeRoleDates(value: string) {
+export function mergeRoleTitles(primary: string, secondary: string) {
+  const first = primary.trim();
+  const second = secondary.trim();
+  if (!first) return second;
+  if (!second || first.toLowerCase() === second.toLowerCase()) return first;
+  const normalizedFirst = first.toLowerCase().replace(/\s+/g, " ");
+  const normalizedSecond = second.toLowerCase().replace(/\s+/g, " ");
+  if (normalizedSecond.startsWith(normalizedFirst + " - ") || normalizedSecond.startsWith(normalizedFirst + " – ")) return second;
+  if (normalizedFirst.startsWith(normalizedSecond + " - ") || normalizedFirst.startsWith(normalizedSecond + " – ")) return first;
+  return first + " - " + second;
+}
+
+function legacyNormalizeRoleDates(value: string) {
+  // Normalize separators removed by PDF text extraction before applying the date formatter.
   function format(part: string) {
     const year = part.match(/\d{4}$/)?.[0];
     if (!year) return "Present";
@@ -38,6 +51,18 @@ export function normalizeRoleDates(value: string) {
     return month ? month + " " + year : year;
   }
   return value.replace(new RegExp(roleDateRange.source, "gi"), (_match, start: string, end: string) => format(start) + " – " + format(end));
+}
+
+export function normalizeRoleDates(value: string) {
+  const mojibakeDash = String.fromCodePoint(0xE2, 0x20AC, 0x201C);
+  const normalized = legacyNormalizeRoleDates(value).replaceAll(mojibakeDash, "\u2013");
+  const month = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
+  const implicit = new RegExp("\\b((?:" + month + "\\.?\\s+)?\\d{4})\\s+((?:" + month + "\\.?\\s+)?\\d{4}|present|current|ongoing|now)\\b", "giu");
+  return normalized.replace(implicit, (_match, start: string, end: string) => {
+    const startYear = start.match(/\d{4}$/)?.[0] ?? start;
+    const endYear = end.match(/\d{4}$/)?.[0] ?? end;
+    return start.replace(startYear, startYear) + " \u2013 " + end.replace(endYear, endYear);
+  });
 }
 
 export function normalizeResumeArtifacts(value: string) {
