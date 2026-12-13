@@ -1,7 +1,7 @@
 import type { AccountSession, AccountUser, SavedReview, SavedScan, ScanListItem } from "../../shared/account.js";
 import type { FinalResumePayload } from "../../shared/resume-export.js";
 import { isFinalResumePayload } from "../../backend/src/services/resume-layout";
-import { API_BASE_URL, ApiError, refreshSession, request } from "./api";
+import { ApiError, refreshSession, request } from "./api";
 import { isSession, isUser, readSession, sameLogin, writeSession } from "./account-session";
 import { isAnalysisResult, isRecord } from "./analysis";
 import { isTailoredResumeResult } from "./tailor";
@@ -78,7 +78,7 @@ export async function completeGoogleOAuth(code: string, state: string | null, si
   if (!state || localStorage.getItem(oauthStateKey) !== state) {
     throw new Error("The Google sign-in request expired. Start again.");
   }
-  const data = await request(API_BASE_URL + "/api/auth/google/callback", signal, {
+  const data = await request("/api/auth/google/callback", signal, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(existingToken ? authorized(existingToken) : {}) },
     body: JSON.stringify({ code }),

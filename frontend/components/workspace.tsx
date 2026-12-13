@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { ScanMode } from "../../shared/tailor.js";
 import type { AccountSession, SavedScan, TailorCompletion } from "../../shared/account.js";
 import { freeTrialLimitMessage, logout, restoreSession } from "../lib/account";
@@ -41,6 +42,7 @@ export function Workspace() {
   const [description, setDescription] = useState("");
   const [connection, setConnection] = useState<Connection>("checking");
   const [guest, setGuest] = useState<Guest>("checking");
+  const [guestError, setGuestError] = useState("");
   const [retry, setRetry] = useState(0);
   const [guestRefresh, setGuestRefresh] = useState(0);
   const [stage, setStage] = useState<Stage | null>(null);
@@ -53,6 +55,7 @@ export function Workspace() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState("");
+  const [connectionError, setConnectionError] = useState("");
   const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [dialog, setDialog] = useState<"history" | "credits" | null>(null);
   const [saved, setSaved] = useState<SavedScan | undefined>();
@@ -68,11 +71,15 @@ export function Workspace() {
   const header = useRef<HTMLElement>(null);
   const engineering = useRef<HTMLDetailsElement>(null);
   const resultPanel = useRef<HTMLElement>(null);
+  const router = useRouter();
 
   useEffect(() => () => {
     activeRequest.current?.abort();
     activeRestore.current?.abort();
   }, []);
+  useEffect(() => {
+    router.prefetch("/login");
+  }, [router]);
   useEffect(() => {
     const closeOnDesktop = () => {
       if (window.innerWidth >= 768) setMobileMenuOpen(false);
@@ -158,7 +165,9 @@ export function Workspace() {
   useEffect(() => {
     const controller = new AbortController();
     activeRestore.current = controller;
+    const hadLocalSession = Boolean(readSession());
     async function restore() {
+      if (!hadLocalSession) setRestoring(false);
       try {
         const session = await restoreSession(controller.signal);
         if (controller.signal.aborted) return;
@@ -176,7 +185,7 @@ export function Workspace() {
         }
       } catch (failure) {
         if (controller.signal.aborted) return;
-        setRestoreError(errorMessage(failure, "The previous workspace could not be restored."));
+        if (hadLocalSession) setRestoreError(errorMessage(failure, "The previous workspace could not be restored."));
       } finally {
         if (activeRestore.current === controller) activeRestore.current = null;
         if (!controller.signal.aborted) setRestoring(false);
@@ -193,9 +202,13 @@ export function Workspace() {
     async function refreshHealth() {
       try {
         await checkHealth(controller.signal);
-        if (!controller.signal.aborted) setConnection("online");
-      } catch {
         if (!controller.signal.aborted) {
+          setConnectionError("");
+          setConnection("online");
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          setConnectionError(errorMessage(failure, "The analysis API is unavailable."));
           setConnection("offline");
           setGuest("checking");
         }
@@ -212,15 +225,20 @@ export function Workspace() {
 
   useEffect(() => {
     if (connection !== "online" || token || restoring) return;
+    setGuestError("");
     const controller = new AbortController();
     void checkGuest(controller.signal)
       .then((session) => {
         if (!controller.signal.aborted) {
+          setGuestError("");
           setGuest(session);
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setGuest("unavailable");
+      .catch((failure) => {
+        if (!controller.signal.aborted) {
+          setGuestError(errorMessage(failure, "Guest availability could not be checked."));
+          setGuest("unavailable");
+        }
       });
     return () => controller.abort();
   }, [connection, retry, guestRefresh, token, restoring]);
@@ -241,12 +259,12 @@ export function Workspace() {
   }[connection];
   const guestLabel = session?.bypassLimit ? "Guest Mode: Local Testing"
     : session ? (session.scansRemaining === 1 ? "Guest Mode: 1 Free Scan Available" : "Guest Mode: 0 Free Scans Available")
-    : guestUnavailable ? "Guest Mode: Availability unknown" : "Guest Mode: Checking availability";
+    : guestUnavailable ? (guestError ? "Guest Mode unavailable" : "Guest Mode: Availability unknown") : "Guest Mode: Checking availability";
 
   let actionHint = general ? "Add a PDF to audit your resume for ATS readiness." : "Add a PDF and a job description of at least 50 characters.";
   if (trialCapped) actionHint = freeTrialLimitMessage;
   else if (account && !hasCredit) actionHint = "You need one credit to complete a scan.";
-  else if (!account && guestUnavailable) actionHint = "Guest availability could not be checked.";
+  else if (!account && guestUnavailable) actionHint = guestError || "Guest availability could not be checked.";
   else if (!account && session?.scansRemaining === 0) actionHint = "Create an account to get 3 free credits.";
   else if (ready) actionHint = "Your resume text and job description are sent to Gemini for analysis.";
 
@@ -269,7 +287,7 @@ export function Workspace() {
 
   function goToLogin() {
     closeMobileMenu();
-    window.location.assign("/login");
+    router.push("/login");
   }
 
   function startNewScan() {
@@ -547,7 +565,7 @@ export function Workspace() {
                 {stage ? <><span className="progress-spinner" aria-hidden="true" /> Scanning Resume...</> : general ? "Optimize Resume for ATS" : "Analyze & Tailor Resume"} {!stage && <span aria-hidden="true">→</span>}
               </button>
               {error && <ErrorBanner message={error} onRetry={ready ? analyze : undefined} />}
-              {connection === "offline" && <ErrorBanner message="The analysis API is offline." onRetry={retryConnection} />}
+              {connection === "offline" && <ErrorBanner message={connectionError || "The analysis API is offline."} onRetry={retryConnection} />}
               {account && (!hasCredit || trialCapped) && (
                 <button className="text-action mt-2" type="button" onClick={() => setDialog("credits")}>Buy credits to continue</button>
               )}

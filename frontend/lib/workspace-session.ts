@@ -99,9 +99,6 @@ export async function loadActiveScan(token: string, userId: string, signal: Abor
   }
   const explicit = await load(fromUrl) ?? await load(active);
   if (explicit) return explicit;
-  for (const scan of await listScans(token, signal)) {
-    const recovered = await load(scan.id);
-    if (recovered) return recovered;
-  }
-  return undefined;
+  const latest = (await listScans(token, signal))[0];
+  return latest ? load(latest.id) : undefined;
 }

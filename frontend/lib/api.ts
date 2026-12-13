@@ -5,7 +5,6 @@ import type { ScanMode, TailorRequest } from "../../shared/tailor.js";
 import type { AccountSession, TailorCompletion } from "../../shared/account.js";
 import type { FinalResumePayload, ResumeExportFormat } from "../../shared/resume-export.js";
 
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000").replace(/\/$/, "");
 const guestKey = "resume-gap.guest-id";
 const guestIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const streamType = "application/x-ndjson";
@@ -104,13 +103,11 @@ export function refreshSession() {
 }
 
 async function apiFetch(path: string, init: RequestInit & { signal: AbortSignal }) {
-  const authRoute = path.includes("/api/auth/");
-  const absoluteUrl = /^https?:\/\//i.test(path);
-  const url = absoluteUrl ? path : authRoute ? path : API_BASE_URL + path;
-  const options = { ...init, cache: "no-store" as const, ...(authRoute ? { credentials: "include" as const } : {}) };
+  const url = path;
+  const options = { ...init, cache: "no-store" as const, ...(path.includes("/api/auth/") ? { credentials: "include" as const } : {}) };
   const headers = new Headers(init.headers);
   const bearer = headers.get("Authorization")?.match(/^Bearer (.+)$/i)?.[1];
-  if (!bearer || (authRoute && path !== "/api/auth/me")) return fetch(url, options);
+  if (!bearer || (path.includes("/api/auth/") && path !== "/api/auth/me")) return fetch(url, options);
 
   const current = readSession();
   if (!current || !sameLogin(bearer, current.token)) throw authFailure();
