@@ -1,4 +1,4 @@
-import type { AtsAudit, ScanMode, TailoredResumeResult, TailorRequest } from "./tailor.js";
+import type { AtsAudit, ParsedResume, ScanMode, TailoredResumeResult, TailorRequest } from "./tailor.js";
 import type { FinalResumePayload } from "./resume-export.js";
 
 export interface AccountUser {
@@ -21,6 +21,7 @@ export interface ScanAnalysis extends TailorRequest {
   roleTitle: string;
   baselineScore: number;
   baselineAudit?: AtsAudit;
+  parsedResume?: ParsedResume;
 }
 
 export type ReviewDecision = { mode: "accept" | "original" | "edit"; text?: string };

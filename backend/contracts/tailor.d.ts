@@ -2,6 +2,17 @@ export type ScanMode = "job_match" | "general";
 
 export type ResumeChunk = { id: string; section: string; content: string; inferred?: boolean };
 
+export type ParsedResume = {
+  contact: { fullName: string; headline: string; email: string; phone: string; location: string; links: { label: string; url: string }[] };
+  summary: string;
+  skills: { category: string; items: string[] }[];
+  experience: { title: string; company: string; location: string; dateRange: string; bullets: string[] }[];
+  projects: { name: string; role: string; url: string; techStack: string[]; bullets: string[] }[];
+  education: { degree: string; institution: string; dateRange: string; grade: string }[];
+  certifications: string[];
+  achievements: string[];
+};
+
 export type JdSummary = {
   requiredSkills: string[];
   preferredSkills: string[];
@@ -45,6 +56,7 @@ export type TailorRequest = {
   jdSummary: JdSummary;
   missingKeywords: MissingKeyword[];
   matchedKeywords: MatchedKeyword[];
+  parsedResume?: ParsedResume;
 };
 
 export type SourceRange = { chunkId: string; start: number; end: number };

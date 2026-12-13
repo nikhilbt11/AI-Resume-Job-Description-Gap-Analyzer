@@ -8,7 +8,7 @@ import type { ScanAnalysis } from "../../contracts/account.js";
 import { HttpError, type ApiResponse } from "../api.js";
 import { readGuestId, type GuestQuota } from "../guest.js";
 import { guestOwner, type ScanRegistry } from "../scan-registry.js";
-import { parseResume } from "../services/parser.service.js";
+import { parseResumeDocument } from "../services/parser.service.js";
 import { createRagAnalyzer } from "../services/rag.service.js";
 import { requireCredit } from "../services/scan-persistence.js";
 
@@ -100,7 +100,8 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
       response.set("Cache-Control", "no-store");
       if (stream) response.type(streamType).set("X-Accel-Buffering", "no");
       progress("extracting");
-      const chunks = await parseResume(file.buffer);
+      const parsed = await parseResumeDocument(file.buffer, geminiApiKey, controller.signal);
+      const chunks = parsed.chunks;
       controller.signal.throwIfAborted();
       progress("embedding");
       const result = await analyze(jdText, chunks, () => progress("scoring"), controller.signal, mode);
@@ -108,7 +109,7 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
       if (response.destroyed) return;
 
       const scanId = randomUUID();
-      const analysis = { scanId, mode, chunks, ...result };
+      const analysis = { scanId, mode, chunks, ...(parsed.parsedResume ? { parsedResume: parsed.parsedResume } : {}), ...result };
       scans.record(analysis, owner, jdText, companyOrTag);
       const output: ApiResponse<ScanAnalysis> = {
         success: true,

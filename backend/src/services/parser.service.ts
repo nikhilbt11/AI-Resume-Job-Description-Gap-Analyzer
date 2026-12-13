@@ -1,5 +1,6 @@
 import { PDFParse, PasswordException } from "pdf-parse";
-import type { ResumeChunk } from "../../contracts/tailor.js";
+import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import type { ParsedResume, ResumeChunk } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
 import { cleanResumeLine, datedSection, distinctUrls, normalizeResumeArtifacts, normalizeRoleDates, roleDateRange, resumeUrls } from "./resume-hygiene.js";
 export { durationBadge } from "./resume-hygiene.js";
@@ -46,6 +47,7 @@ const headings = new Map([
   ["extracurricular activities", "Extra-Curricular Activities"],
 ]);
 const maxPages = 15;
+const maxPdfBytes = 5 * 1024 * 1024;
 const maxTextLength = 40_000;
 const maxChunks = 64;
 const maxChunkLength = 850;
@@ -332,7 +334,10 @@ export function chunkResume(text: string): ResumeChunk[] {
   for (const raw of lines) {
     const line = raw.replace(/\s*\t\s*/g, section.name === "Skills" ? " | " : " ");
     const separator = line.indexOf(":");
-    const name = sectionHeading(raw);
+    // "Tech Stack" is a skills heading only at document level. Inside a project
+    // it is entry metadata and must stay with that project in the fallback path.
+    const name = section.name === "Projects" && (techStackLine.test(raw) || projectDetailLine.test(raw))
+      ? undefined : sectionHeading(raw);
     if (name && name === section.name) {
       if (separator >= 0) section.lines.push(line.slice(separator + 1).trim());
     } else if (name) {
@@ -398,27 +403,143 @@ function attachProjectLinks(text: string, urls: string[]) {
   return lines.flatMap((line, index) => [line, ...new Set(attachments.get(index))]).join("\n");
 }
 
-export async function parseResume(buffer: Buffer): Promise<ResumeChunk[]> {
+function pairAnnotationUrls(text: string, urls: string[]) {
+  let output = text;
+  for (const url of urls) {
+    const host = URL.parse(url)?.hostname.replace(/^www\./i, "") ?? "";
+    const label = /linkedin\.com/i.test(host) ? linkedinLabel : /github\.com/i.test(host) ? githubLabel : /(?:demo|live|repository|source|portfolio|website|project link)/i;
+    if (!label.test(output) || output.includes(url)) continue;
+    output = output.replace(label, (match) => /linkedin|github/i.test(match) ? match + " | " + url : url);
+  }
+  return output;
+}
+
+const parsedResumeSchema: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    contact: { type: Type.OBJECT, properties: {
+      fullName: { type: Type.STRING }, headline: { type: Type.STRING }, email: { type: Type.STRING },
+      phone: { type: Type.STRING }, location: { type: Type.STRING }, links: { type: Type.ARRAY, items: {
+        type: Type.OBJECT, properties: { label: { type: Type.STRING }, url: { type: Type.STRING } }, required: ["label", "url"],
+      } },
+    }, required: ["fullName", "headline", "email", "phone", "location", "links"] },
+    summary: { type: Type.STRING },
+    skills: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: {
+      category: { type: Type.STRING }, items: { type: Type.ARRAY, items: { type: Type.STRING } },
+    }, required: ["category", "items"] } },
+    experience: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: {
+      title: { type: Type.STRING }, company: { type: Type.STRING }, location: { type: Type.STRING }, dateRange: { type: Type.STRING },
+      bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+    }, required: ["title", "company", "location", "dateRange", "bullets"] } },
+    projects: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: {
+      name: { type: Type.STRING }, role: { type: Type.STRING }, url: { type: Type.STRING }, techStack: { type: Type.ARRAY, items: { type: Type.STRING } },
+      bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+    }, required: ["name", "role", "url", "techStack", "bullets"] } },
+    education: { type: Type.ARRAY, items: { type: Type.OBJECT, properties: {
+      degree: { type: Type.STRING }, institution: { type: Type.STRING }, dateRange: { type: Type.STRING }, grade: { type: Type.STRING },
+    }, required: ["degree", "institution", "dateRange", "grade"] } },
+    certifications: { type: Type.ARRAY, items: { type: Type.STRING } },
+    achievements: { type: Type.ARRAY, items: { type: Type.STRING } },
+  },
+  required: ["contact", "summary", "skills", "experience", "projects", "education", "certifications", "achievements"],
+};
+
+const parserInstruction = `You are a universal resume extraction engine. Return only the supplied JSON schema.
+Extract 100% of every entry, date, link, and bullet VERBATIM from the source text. Never invent, infer, summarize, correct, combine, or omit source facts. Empty strings and empty arrays are required when data is absent. Preserve source order. Custom headings, missing headings, columns, and unconventional layouts do not change the canonical destinations. Summary prose must never be placed in skills. Experience bullets must never be placed in projects. Education rows must never be placed in certifications. Contact links must be paired with the matching contact entry; project links must be paired with the matching project. The supplied PDF annotation URLs are authoritative hyperlink destinations and may be paired by nearby label, project name, domain, or source position. Do not output a URL that is not printed in the source or supplied annotations.`;
+
+function emptyParsedResume(): ParsedResume {
+  return { contact: { fullName: "", headline: "", email: "", phone: "", location: "", links: [] }, summary: "", skills: [], experience: [], projects: [], education: [], certifications: [], achievements: [] };
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function validateParsedResume(value: unknown): value is ParsedResume {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  const contact = v.contact as Record<string, unknown> | undefined;
+  if (!contact || !["fullName", "headline", "email", "phone", "location"].every((key) => typeof contact[key] === "string") ||
+      !Array.isArray(contact.links) || !contact.links.every((link) => {
+        const item = link as Record<string, unknown>;
+        return item && typeof item.label === "string" && typeof item.url === "string";
+      })) return false;
+  if (typeof v.summary !== "string" || !isStringList(v.certifications) || !isStringList(v.achievements)) return false;
+  if (!Array.isArray(v.skills) || !v.skills.every((item) => {
+    const group = item as Record<string, unknown>;
+    return group && typeof group.category === "string" && isStringList(group.items);
+  })) return false;
+  for (const key of ["experience", "projects", "education"] as const) if (!Array.isArray(v[key])) return false;
+  if (!(v.experience as unknown[]).every((item) => {
+    const entry = item as Record<string, unknown>;
+    return entry && ["title", "company", "location", "dateRange"].every((key) => typeof entry[key] === "string") && isStringList(entry.bullets);
+  })) return false;
+  if (!(v.projects as unknown[]).every((item) => {
+    const entry = item as Record<string, unknown>;
+    return entry && ["name", "role", "url"].every((key) => typeof entry[key] === "string") && isStringList(entry.techStack) && isStringList(entry.bullets);
+  })) return false;
+  return (v.education as unknown[]).every((item) => {
+    const entry = item as Record<string, unknown>;
+    return entry && ["degree", "institution", "dateRange", "grade"].every((key) => typeof entry[key] === "string");
+  });
+}
+
+function canonicalText(resume: ParsedResume): string {
+  return JSON.stringify(resume).replace(/\\s+/g, " ").toLowerCase();
+}
+
+function validateSourceCoverage(source: string, resume: ParsedResume, annotationUrls: string[]): boolean {
+  const output = canonicalText(resume);
+  const sourceLines = source.split(/\r?\n/).map((line) => line.replace(/^\s*(?:[â€¢â—â–ªâ—¦â€£\u2022\u2023\u25cf\u25aa\u25e6\u2043]|[-*]|\d+[.)])\s*/u, "").trim())
+    .filter((line) => line.length >= 8 && !/^https?:\/\//i.test(line));
+  const meaningful = sourceLines.filter((line) => !contactEmail.test(line) &&
+    !/(?:linkedin|github|portfolio|phone|mobile|\+?\d[\d ().-]{7,}\d)/i.test(line) &&
+    !(/^[A-Z][A-Z\s&/-]{2,40}$/.test(line) && !/[.!?]/.test(line)));
+  const covered = meaningful.filter((line) => output.includes(line.replace(/\s+/g, " ").toLowerCase())).length;
+  const bulletCount = source.split(/\r?\n/).filter((line) => resumeBulletMarker.test(line.trim())).length;
+  const parsedBulletCount = [...resume.experience, ...resume.projects].reduce((sum, entry) => sum + entry.bullets.length, 0);
+  const annotationCovered = annotationUrls.every((url) => output.includes(url.toLowerCase().replace(/\/$/, "")) ||
+    output.includes(url.toLowerCase()));
+  return covered >= Math.max(0, Math.ceil(meaningful.length * .9)) && parsedBulletCount >= bulletCount && annotationCovered;
+}
+
+function chunksFromCanonical(resume: ParsedResume): ResumeChunk[] {
+  const sections: [string, string][] = [];
+  const contact = [resume.contact.fullName, resume.contact.headline, resume.contact.email, resume.contact.phone, resume.contact.location,
+    ...resume.contact.links.map(({ label, url }) => [label, url].filter(Boolean).join(": "))].filter(Boolean).join(" | ");
+  if (contact) sections.push(["Resume", contact]);
+  if (resume.summary) sections.push(["Summary", resume.summary]);
+  if (resume.skills.length) sections.push(["Skills", resume.skills.map(({ category, items }) => `${category}: ${items.join(", ")}`).join("\n")]);
+  if (resume.experience.length) sections.push(["Experience", resume.experience.map(({ title, company, location, dateRange, bullets }) =>
+    [[title, company, location].filter(Boolean).join(" | "), dateRange, ...bullets.map((bullet) => "â€¢ " + bullet)].filter(Boolean).join("\n")).join("\n")]);
+  if (resume.projects.length) sections.push(["Projects", resume.projects.map(({ name, role, url, techStack, bullets }) =>
+    [[name, role].filter(Boolean).join(" | "), url, techStack.length ? "Tech Stack: " + techStack.join(", ") : "", ...bullets.map((bullet) => "â€¢ " + bullet)].filter(Boolean).join("\n")).join("\n")]);
+  if (resume.education.length) sections.push(["Education", resume.education.map(({ degree, institution, dateRange, grade }) => [degree, institution, dateRange, grade].filter(Boolean).join(" | ")).join("\n")]);
+  if (resume.certifications.length) sections.push(["Certifications", resume.certifications.join("\n")]);
+  if (resume.achievements.length) sections.push(["Achievements", resume.achievements.join("\n")]);
+  return sections.map(([section, content], index) => ({ id: "chunk_" + (index + 1), section, content }));
+}
+
+type PdfExtraction = { text: string; urls: string[] };
+
+async function extractPdf(buffer: Buffer): Promise<PdfExtraction> {
+  if (buffer.length > maxPdfBytes) throw new HttpError(413, "The resume PDF exceeds 5 MB.");
   if (!buffer.subarray(0, 1024).includes("%PDF-")) {
     throw new HttpError(422, "This file does not contain a valid PDF.");
   }
 
   const parser = new PDFParse({ data: buffer, isEvalSupported: false, verbosity: 0 });
   let text: string;
+  let urls: string[] = [];
   try {
     const extracted = await parser.getText({ first: maxPages, pageJoiner: "", parseHyperlinks: true, cellThreshold: 75 });
     if (extracted.total > maxPages) {
       throw new HttpError(422, "Use a resume PDF with 15 pages or fewer.");
     }
     text = extracted.pages.map((page) => page.text).join("\n\n").trim();
-    text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+(?:\([^\s)]*\)[^\s)]*)?)\)/gi,
-      (_match, label: string, target: string) => {
-        if (!resumeUrls(target).length) return label;
-        if (resumeUrls(label).some(({ url }) => url === URL.parse(target)?.href) || /^(?:l\s*i\s*n\s*k\s*e\s*d\s*i\s*n|g\s*i\s*t\s*h\s*u\s*b|demo|live demo|repository|source code|website|link)$/i.test(label.trim())) {
-          return resumeUrls(label).length ? label : target;
-        }
-        return label + " | " + target;
-      });
+    // pdf-parse may expose annotations as markdown-like [label]() text. Keep
+    // the printed label in raw text and send destinations separately below.
+    text = text.replace(/\[([^\]\n]+)\]\((?:https?:\/\/[^)]*)?\)/g, "$1");
     const annotations = await parser.getInfo({ first: maxPages, parsePageInfo: true }).catch(() => undefined);
     const header = text.split("\n").slice(0, 12).find((line) => isContactRow(cleanResumeLine(line)));
     if (header && (linkedinLabel.test(header) || githubLabel.test(header))) {
@@ -434,7 +555,8 @@ export async function parseResume(buffer: Buffer): Promise<ResumeChunk[]> {
       });
       if (urls.length) text = text.replace(header, (line) => line + " | " + [...new Set(urls)].join(" | "));
     }
-    text = attachProjectLinks(text, distinctUrls(annotations?.pages.flatMap(({ links }) => links.map(({ url }) => url)).join("\n") ?? ""));
+    urls = distinctUrls(annotations?.pages.flatMap(({ links }) => links.map(({ url }) => url)).join("\n") ?? "");
+    text = pairAnnotationUrls(text, urls);
   } catch (error) {
     if (error instanceof HttpError) throw error;
     if (error instanceof PasswordException) {
@@ -455,5 +577,32 @@ export async function parseResume(buffer: Buffer): Promise<ResumeChunk[]> {
   if (!chunks.some(({ content }) => /[\p{L}\p{N}]/u.test(content))) {
     throw new HttpError(422, "No readable text was found. Upload a PDF with selectable text.");
   }
-  return chunks;
+  return { text, urls };
+}
+
+export type ParsedResumeDocument = { parsedResume?: ParsedResume; chunks: ResumeChunk[] };
+
+export async function parseResumeDocument(buffer: Buffer, apiKey?: string, signal?: AbortSignal): Promise<ParsedResumeDocument> {
+  const extracted = await extractPdf(buffer);
+  const fallback = () => ({ chunks: chunkResume(extracted.text) });
+  if (!apiKey?.trim()) return fallback();
+  try {
+    const client = new GoogleGenAI({ apiKey: apiKey.trim(), httpOptions: { timeout: 30_000, retryOptions: { attempts: 1 } } });
+    const response = await client.models.generateContent({
+      model: "gemini-3.5-flash-lite",
+      contents: JSON.stringify({ rawText: extracted.text, hyperlinkAnnotations: extracted.urls }),
+      config: { systemInstruction: parserInstruction, temperature: 0, responseMimeType: "application/json", responseSchema: parsedResumeSchema, maxOutputTokens: 24_576, abortSignal: signal },
+    });
+    const value: unknown = JSON.parse(response.text ?? "");
+    if (!validateParsedResume(value) || !validateSourceCoverage(extracted.text, value, extracted.urls)) return fallback();
+    return { parsedResume: value, chunks: chunksFromCanonical(value) };
+  } catch (error) {
+    signal?.throwIfAborted();
+    console.warn("[parser] Structured Gemini extraction failed; using raw deterministic fallback", error instanceof Error ? error.name : "UnknownError");
+    return fallback();
+  }
+}
+
+export async function parseResume(buffer: Buffer, apiKey?: string, signal?: AbortSignal): Promise<ResumeChunk[]> {
+  return (await parseResumeDocument(buffer, apiKey, signal)).chunks;
 }
