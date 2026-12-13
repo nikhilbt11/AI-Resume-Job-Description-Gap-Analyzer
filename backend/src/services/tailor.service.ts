@@ -10,6 +10,7 @@ import {
   cleanProjectTitle, contactEmail, durationBadge, githubLabel, headerExperience, isContactRow, linkedinLabel,
   resumeActionStart, resumeBulletMarker, resumeEntryBoundary, resumeEntryHeading, unheadedSummary,
 } from "./parser.service.js";
+import { parsedResumeChunks } from "./parser.service.js";
 import {
   comparisonText, createGeminiClient, keywordPattern, providerError, requireGemini, scoreResumeAudit,
 } from "./rag.service.js";
@@ -843,6 +844,9 @@ export function createTailorService(apiKey: string | undefined) {
   return async (input: TailorRequest, baselineAudit: AtsAudit, roleTitle: string, signal: AbortSignal): Promise<TailoredResumeResult> => {
     let stage = "generation";
     try {
+      // The canonical parser result is authoritative. Keep chunks only as the
+      // compatibility representation used by older tailoring prompts.
+      if (input.parsedResume) input = { ...input, chunks: parsedResumeChunks(input.parsedResume) };
       const client = requireGemini(configuredClient);
       const evidence = resumeEvidence(input);
       const required = new Set(input.jdSummary.requiredSkills.map(requirementKey));

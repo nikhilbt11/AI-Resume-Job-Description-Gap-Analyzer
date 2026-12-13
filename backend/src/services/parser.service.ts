@@ -1,4 +1,5 @@
-import { PDFParse, PasswordException } from "pdf-parse";
+import { PasswordException } from "pdf-parse";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
 import type { ParsedResume, ResumeChunk } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
@@ -48,6 +49,7 @@ const headings = new Map([
 ]);
 const maxPages = 15;
 const maxPdfBytes = 5 * 1024 * 1024;
+const standardFontDataUrl = new URL("../../node_modules/pdfjs-dist/standard_fonts/", import.meta.url).href;
 const maxTextLength = 40_000;
 const maxChunks = 64;
 const maxChunkLength = 850;
@@ -503,7 +505,7 @@ function validateSourceCoverage(source: string, resume: ParsedResume, annotation
   return covered >= Math.max(0, Math.ceil(meaningful.length * .9)) && parsedBulletCount >= bulletCount && annotationCovered;
 }
 
-function chunksFromCanonical(resume: ParsedResume): ResumeChunk[] {
+export function parsedResumeChunks(resume: ParsedResume): ResumeChunk[] {
   const sections: [string, string][] = [];
   const contact = [resume.contact.fullName, resume.contact.headline, resume.contact.email, resume.contact.phone, resume.contact.location,
     ...resume.contact.links.map(({ label, url }) => [label, url].filter(Boolean).join(": "))].filter(Boolean).join(" | ");
@@ -522,49 +524,102 @@ function chunksFromCanonical(resume: ParsedResume): ResumeChunk[] {
 
 type PdfExtraction = { text: string; urls: string[] };
 
+type PdfTextItem = { str: string; transform: number[]; width?: number; height?: number };
+
+function cleanAnnotationUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const parsed = URL.parse(value.trim());
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) return undefined;
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  while (segments.length > 1 && segments.at(-1)?.toLowerCase() === segments.at(-2)?.toLowerCase()) segments.pop();
+  parsed.pathname = "/" + segments.join("/") + (segments.length ? "" : "");
+  parsed.hash = "";
+  return parsed.href;
+}
+
+function uniqueAnnotationUrls(values: unknown[]): string[] {
+  const seen = new Set<string>();
+  const output: string[] = [];
+  for (const value of values) {
+    const url = cleanAnnotationUrl(value);
+    if (!url) continue;
+    const key = url.replace(/\/$/, "").toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    output.push(url);
+  }
+  return output;
+}
+
+function pageColumns(items: PdfTextItem[], pageWidth: number): PdfTextItem[][] {
+  const valid = items.filter((item) => item.str.trim() && Number.isFinite(item.transform?.[4]) && Number.isFinite(item.transform?.[5]));
+  if (valid.length < 8) return [valid];
+  const starts = [...new Set(valid.map((item) => Math.round(item.transform[4])))]
+    .sort((a, b) => a - b);
+  const candidates: { split: number; gap: number; left: PdfTextItem[]; right: PdfTextItem[] }[] = [];
+  for (let index = 0; index < starts.length - 1; index++) {
+    const gap = starts[index + 1] - starts[index];
+    const split = (starts[index] + starts[index + 1]) / 2;
+    if (gap < Math.max(28, pageWidth * .07) || split < pageWidth * .15 || split > pageWidth * .85) continue;
+    const left = valid.filter((item) => item.transform[4] + (item.width ?? 0) <= split);
+    const right = valid.filter((item) => item.transform[4] >= split);
+    const crossing = valid.length - left.length - right.length;
+    if (!crossing && left.length >= valid.length * .12 && right.length >= valid.length * .12) candidates.push({ split, gap, left, right });
+  }
+  const selected = candidates.sort((a, b) => b.gap - a.gap)[0];
+  return selected ? [selected.left, selected.right] : [valid];
+}
+
+function orderedPageText(items: PdfTextItem[], pageWidth: number): string {
+  const columns = pageColumns(items, pageWidth);
+  return columns.map((column) => {
+    const rows: PdfTextItem[][] = [];
+    for (const item of [...column].sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4])) {
+      const row = rows.find((candidate) => Math.abs(candidate[0].transform[5] - item.transform[5]) <= 3.5);
+      if (row) row.push(item);
+      else rows.push([item]);
+    }
+    return rows.map((row) => row.sort((a, b) => a.transform[4] - b.transform[4])
+      .map((item) => item.str.trim()).filter(Boolean).join(" ")).join("\n");
+  }).filter(Boolean).join("\n\n");
+}
+
 async function extractPdf(buffer: Buffer): Promise<PdfExtraction> {
   if (buffer.length > maxPdfBytes) throw new HttpError(413, "The resume PDF exceeds 5 MB.");
   if (!buffer.subarray(0, 1024).includes("%PDF-")) {
     throw new HttpError(422, "This file does not contain a valid PDF.");
   }
 
-  const parser = new PDFParse({ data: buffer, isEvalSupported: false, verbosity: 0 });
-  let text: string;
+  let text = "";
   let urls: string[] = [];
+  let document: Awaited<ReturnType<typeof getDocument>["promise"]> | undefined;
   try {
-    const extracted = await parser.getText({ first: maxPages, pageJoiner: "", parseHyperlinks: true, cellThreshold: 75 });
-    if (extracted.total > maxPages) {
+    const loading = getDocument({ data: new Uint8Array(buffer), standardFontDataUrl });
+    document = await loading.promise;
+    if (document.numPages > maxPages) {
       throw new HttpError(422, "Use a resume PDF with 15 pages or fewer.");
     }
-    text = extracted.pages.map((page) => page.text).join("\n\n").trim();
-    // pdf-parse may expose annotations as markdown-like [label]() text. Keep
-    // the printed label in raw text and send destinations separately below.
-    text = text.replace(/\[([^\]\n]+)\]\((?:https?:\/\/[^)]*)?\)/g, "$1");
-    const annotations = await parser.getInfo({ first: maxPages, parsePageInfo: true }).catch(() => undefined);
-    const header = text.split("\n").slice(0, 12).find((line) => isContactRow(cleanResumeLine(line)));
-    if (header && (linkedinLabel.test(header) || githubLabel.test(header))) {
-      // Some PDFs print spaced social labels and store the destinations only as annotations.
-      const profiles = annotations?.pages.find(({ pageNumber }) => pageNumber === 1)?.links ?? [];
-      const urls = profiles.flatMap(({ url }) => {
-        const parsed = URL.parse(url);
-        if (parsed?.protocol !== "https:" && parsed?.protocol !== "http:") return [];
-        if (parsed.username || parsed.password || parsed.pathname === "/") return [];
-        const host = parsed.hostname.replace(/^www\./, "");
-        const printed = host === "linkedin.com" ? linkedinLabel : host === "github.com" ? githubLabel : null;
-        return printed?.test(header) && !resumeUrls(header).some(({ url }) => URL.parse(url ?? "")?.hostname.replace(/^www\./, "") === host) ? [parsed.href] : [];
-      });
-      if (urls.length) text = text.replace(header, (line) => line + " | " + [...new Set(urls)].join(" | "));
+    const pageTexts: string[] = [];
+    const annotationValues: unknown[] = [];
+    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
+      const page = await document.getPage(pageNumber);
+      const [content, annotations] = await Promise.all([page.getTextContent({ includeMarkedContent: false }), page.getAnnotations()]);
+      const items = content.items as unknown as PdfTextItem[];
+      pageTexts.push(orderedPageText(items, page.view[2]));
+      annotationValues.push(...annotations.flatMap((annotation) => [annotation.url, annotation.unsafeUrl]));
+      page.cleanup();
     }
-    urls = distinctUrls(annotations?.pages.flatMap(({ links }) => links.map(({ url }) => url)).join("\n") ?? "");
+    text = pageTexts.join("\n\n").trim();
+    urls = uniqueAnnotationUrls(annotationValues);
     text = pairAnnotationUrls(text, urls);
   } catch (error) {
     if (error instanceof HttpError) throw error;
-    if (error instanceof PasswordException) {
+    if (error instanceof PasswordException || /password|encrypted/i.test(error instanceof Error ? error.message : "")) {
       throw new HttpError(422, "This PDF is password-protected. Upload an unlocked copy.");
     }
     throw new HttpError(422, "The PDF could not be read. Try exporting it as a new PDF.");
   } finally {
-    await parser.destroy();
+    await document?.destroy();
   }
 
   if (text.length > maxTextLength) {
@@ -595,7 +650,7 @@ export async function parseResumeDocument(buffer: Buffer, apiKey?: string, signa
     });
     const value: unknown = JSON.parse(response.text ?? "");
     if (!validateParsedResume(value) || !validateSourceCoverage(extracted.text, value, extracted.urls)) return fallback();
-    return { parsedResume: value, chunks: chunksFromCanonical(value) };
+    return { parsedResume: value, chunks: parsedResumeChunks(value) };
   } catch (error) {
     signal?.throwIfAborted();
     console.warn("[parser] Structured Gemini extraction failed; using raw deterministic fallback", error instanceof Error ? error.name : "UnknownError");

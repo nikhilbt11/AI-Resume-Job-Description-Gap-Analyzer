@@ -1,10 +1,10 @@
-import type { AtsAudit, AtsHygieneCheck, AtsPillar, JdSummary, ResumeChunk } from "../../contracts/tailor.js";
-import { contactEmail, githubLabel, linkedinLabel, resumeActionStart, resumeBulletMarker, resumeEntryHeading, unheadedSummary } from "./parser.service.js";
+import type { AtsAudit, AtsHygieneCheck, AtsPillar, JdSummary, ParsedResume, ResumeChunk } from "../../contracts/tailor.js";
+import { contactEmail, githubLabel, linkedinLabel, parsedResumeChunks, resumeActionStart, resumeBulletMarker, resumeEntryHeading, unheadedSummary } from "./parser.service.js";
 import { requirementKey, requirementMentions, requirementPassages } from "./requirement-match.js";
 import { inferredSectionNotes } from "./resume-hygiene.js";
 
 type AuditJob = JdSummary & { targetRoleTitle: string };
-type AuditResume = { chunks: ResumeChunk[]; responsibilitySimilarities: readonly number[] };
+type AuditResume = { chunks?: ResumeChunk[]; parsedResume?: ParsedResume; responsibilitySimilarities: readonly number[] };
 const weight = { hardSkills: 35, experienceProof: 15, roleFit: 20, titleMatch: 10, impact: 10, hygiene: 10 };
 const month = "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec";
 const standardDate = new RegExp("\\b(?:" + month + ")\\s+(?:19|20)\\d{2}\\s*[-–—]\\s*(?:(?:" + month + ")\\s+(?:19|20)\\d{2}|Present)\\b", "gi");
@@ -49,10 +49,11 @@ function check(label: string, pass: boolean, detail: string): AtsHygieneCheck {
 }
 
 export function computeAtsAudit(resume: AuditResume, jd: AuditJob): AtsAudit {
-  const inferredSummary = unheadedSummary(resume.chunks);
+  const chunks = resume.parsedResume ? parsedResumeChunks(resume.parsedResume) : resume.chunks ?? [];
+  const inferredSummary = unheadedSummary(chunks);
   const summaryPassages = requirementPassages(inferredSummary?.line ?? "");
   const seen = new Set<string>();
-  const evidence = resume.chunks.map((chunk) => {
+  const evidence = chunks.map((chunk) => {
     const lines = chunk.content.split("\n").filter((line) => {
       const key = chunk.section + "|" + normalized(line);
       if (!line.trim() || (chunk.section === "Resume" && seen.has(key))) return false;
@@ -113,7 +114,7 @@ export function computeAtsAudit(resume: AuditResume, jd: AuditJob): AtsAudit {
   const missingSections = ["Summary", "Skills", "Experience", "Projects", "Education"].filter((name) =>
     !(name === "Summary" && inferredSummary) && !evidence.some(({ section, lines }) =>
       lines.length && (section === name || (name === "Experience" && section === "Work Experience"))));
-  const inferredNotes = inferredSectionNotes(resume.chunks);
+  const inferredNotes = inferredSectionNotes(chunks);
   const openers = new Map<string, number>();
   for (const bullet of bullets) {
     const opener = words(bullet)[0]?.toLowerCase();

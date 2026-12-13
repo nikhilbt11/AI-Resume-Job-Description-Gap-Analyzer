@@ -4,7 +4,7 @@ import PDFDocument from "pdfkit";
 import { cleanResumeLine, normalizeRoleDates, urlParts } from "./resume-hygiene.js";
 import { cleanProjectTitle } from "./parser.service.js";
 import type { FinalResumePayload, ResumeFontFamily } from "../../contracts/resume-export.js";
-import type { ResumeChunk } from "../../contracts/tailor.js";
+import type { ParsedResume, ResumeChunk } from "../../contracts/tailor.js";
 import { a4, cleanBullet, cleanExtra, contactParts, densities, extras, resumeStyle, sectionLabels, visibleSections, type ContactPart } from "./resume-layout.js";
 
 type LineKind = "name" | "contact" | "heading" | "title" | "detail" | "text" | "bullet";
@@ -30,7 +30,8 @@ const pdfFonts: Record<ResumeFontFamily, string[]> = {
 };
 const standardText = /^[\u0009\u000A\u000D\u0020-\u007E\u00A0-\u00FF\u0152\u0153\u0160\u0161\u0178\u017D\u017E\u0192\u02C6\u02DC\u2013-\u2014\u2018-\u201A\u201C-\u201E\u2020-\u2022\u2026\u2030\u2039\u203A\u20AC\u2122]*$/u;
 
-function documentLines(resume: FinalResumePayload): ResumeLine[] {
+function documentLines(input: FinalResumePayload | ParsedResume): ResumeLine[] {
+  const resume = exportPayload(input);
   const lines: ResumeLine[] = [];
   let section = "Resume";
   function add(kind: LineKind, text: string, label?: string) {
@@ -106,7 +107,25 @@ function documentLines(resume: FinalResumePayload): ResumeLine[] {
   return lines;
 }
 
-export function resumeDocumentChunks(resume: FinalResumePayload): ResumeChunk[] {
+function exportPayload(resume: FinalResumePayload | ParsedResume): FinalResumePayload {
+  if ("contactInfo" in resume) return resume;
+  return {
+    contactInfo: {
+      name: resume.contact.fullName, email: resume.contact.email, phone: resume.contact.phone, location: resume.contact.location,
+      links: resume.contact.links.map(({ url }) => url),
+    },
+    summary: resume.summary,
+    skills: resume.skills,
+    experience: resume.experience.map(({ title, company, dateRange, bullets }) => ({ role: title, company, duration: dateRange, bullets })),
+    projects: resume.projects.map(({ name, url, techStack, bullets }) => ({ name, links: url ? [url] : [], techStack, bullets })),
+    education: resume.education.map(({ degree, institution, dateRange, grade }) => [degree, institution, dateRange, grade].filter(Boolean).join(" | ")),
+    certifications: resume.certifications,
+    achievements: resume.achievements,
+  };
+}
+
+export function resumeDocumentChunks(resume: FinalResumePayload | ParsedResume): ResumeChunk[] {
+  resume = exportPayload(resume);
   const groups = new Map<string, string[]>();
   for (const { kind, section, text, label } of documentLines(resume)) {
     if (kind === "heading") continue;
@@ -118,7 +137,8 @@ export function resumeDocumentChunks(resume: FinalResumePayload): ResumeChunk[] 
   return [...groups].map(([section, lines], index) => ({ id: "draft-" + index, section, content: lines.join("\n") }));
 }
 
-function layout(resume: FinalResumePayload) {
+function layout(input: FinalResumePayload | ParsedResume) {
+  const resume = exportPayload(input);
   const style = resumeStyle(resume.styleConfig);
   const density = densities[style.fontSize];
   return {
@@ -131,7 +151,8 @@ function layout(resume: FinalResumePayload) {
   };
 }
 
-export function generateDocxBuffer(resume: FinalResumePayload): Promise<Buffer> {
+export function generateDocxBuffer(input: FinalResumePayload | ParsedResume): Promise<Buffer> {
+  const resume = exportPayload(input);
   const { style, density, fontSize, color } = layout(resume);
   const twips = (points: number) => Math.round(points * 20);
   const paragraphs = documentLines(resume).map(({ kind, text, parts, label }) => {
@@ -171,7 +192,8 @@ export function generateDocxBuffer(resume: FinalResumePayload): Promise<Buffer> 
   }));
 }
 
-function renderPdf(pdf: PDFKit.PDFDocument, resume: FinalResumePayload) {
+function renderPdf(pdf: PDFKit.PDFDocument, input: FinalResumePayload | ParsedResume) {
+  const resume = exportPayload(input);
   const { style, density, fontSize, color } = layout(resume);
   const { margin } = a4;
   const width = pdf.page.width - margin * 2;
@@ -223,17 +245,17 @@ function renderPdf(pdf: PDFKit.PDFDocument, resume: FinalResumePayload) {
   }
 }
 
-export async function estimateResumePages(resume: FinalResumePayload) {
+export async function estimateResumePages(input: FinalResumePayload | ParsedResume) {
   const pdf = new PDFDocument({ size: "A4", margin: a4.margin, bufferPages: true });
   try {
-    renderPdf(pdf, resume);
+    renderPdf(pdf, input);
     return pdf.bufferedPageRange().count;
   } finally {
     pdf.destroy();
   }
 }
 
-export function generatePdfBuffer(resume: FinalResumePayload): Promise<Buffer> {
+export function generatePdfBuffer(input: FinalResumePayload | ParsedResume): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const pdf = new PDFDocument({ size: "A4", margin: a4.margin, info: { Title: "Tailored Resume" } });
     const chunks: Buffer[] = [];
@@ -241,7 +263,7 @@ export function generatePdfBuffer(resume: FinalResumePayload): Promise<Buffer> {
     pdf.once("end", () => resolve(Buffer.concat(chunks)));
     pdf.once("error", reject);
     try {
-      renderPdf(pdf, resume);
+      renderPdf(pdf, input);
       pdf.end();
     } catch (error) {
       pdf.destroy();

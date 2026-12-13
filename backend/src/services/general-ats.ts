@@ -1,4 +1,5 @@
-import type { AtsAudit, AtsPillar, JdSummary, ResumeChunk } from "../../contracts/tailor.js";
+import type { AtsAudit, AtsPillar, JdSummary, ParsedResume, ResumeChunk } from "../../contracts/tailor.js";
+import { parsedResumeChunks } from "./parser.service.js";
 import { workSection } from "./ats-audit.js";
 import { contactEmail, resumeActionStart, resumeBulletMarker, resumeEntryHeading, unheadedSummary } from "./parser.service.js";
 import { cleanResumeLine, datedSection, inferredSectionNotes, normalizeRoleDates, originalSkillGroups, roleDateRange, urlParts } from "./resume-hygiene.js";
@@ -16,7 +17,8 @@ const profiles = [
   { title: "Software Engineer", pattern: /\b(?:software|application|web) (?:engineer|developer)\b/i, terms: ["Software Development", "Testing", "Git", "Debugging", "Code Review", "Documentation", "Deployment"] },
 ] as const;
 
-export function generalBenchmark(chunks: ResumeChunk[]) {
+export function generalBenchmark(input: ResumeChunk[] | ParsedResume) {
+  const chunks = Array.isArray(input) ? input : parsedResumeChunks(input);
   const intro = [...chunks.filter(({ section }) => section === "Summary").map(({ content }) => content), unheadedSummary(chunks)?.line ?? ""].join(" ");
   const headers = chunks.filter(({ section }) => section === "Resume").flatMap(({ content }) => content.split("\n").slice(0, 5));
   const roles = chunks.filter(({ section }) => section.endsWith("Experience")).flatMap(({ section, content }) =>
@@ -55,7 +57,8 @@ export function engineeringEvidence(bullet: string, hasSkill: boolean) {
   return { structured, measured, scoped: scoped || impact, credit };
 }
 
-export function computeGeneralAudit(chunks: ResumeChunk[], benchmark: JdSummary & { targetRoleTitle?: string }): AtsAudit {
+export function computeGeneralAudit(input: ResumeChunk[] | ParsedResume, benchmark: JdSummary & { targetRoleTitle?: string }): AtsAudit {
+  const chunks = Array.isArray(input) ? input : parsedResumeChunks(input);
   const lines = [...new Set(chunks.filter(({ section }) => workSection(section)).flatMap(({ content }) => content.split("\n")))];
   const skills = originalSkillGroups(chunks);
   const distinctSkills = [...new Set(skills.flatMap(({ items }) => items.map((skill) => skill.toLowerCase())))];

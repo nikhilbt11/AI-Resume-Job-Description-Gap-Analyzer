@@ -1,11 +1,11 @@
 import { ApiError, GoogleGenAI, Type, type Schema } from "@google/genai";
 import type { AtsAudit, JdSummary } from "../../contracts/tailor.js";
 import { HttpError } from "../api.js";
-import type { ResumeChunk } from "./parser.service.js";
+import { parsedResumeChunks, type ResumeChunk } from "./parser.service.js";
 import { equivalentRequirement, requirementPassages } from "./requirement-match.js";
 
 import { computeAtsAudit, workSection } from "./ats-audit.js";
-import type { ScanMode } from "../../contracts/tailor.js";
+import type { ParsedResume, ScanMode } from "../../contracts/tailor.js";
 import { computeGeneralAudit, generalBenchmark } from "./general-ats.js";
 export { computeAtsAudit } from "./ats-audit.js";
 
@@ -161,7 +161,9 @@ export async function scoreResumeAudit(
   chunks: ResumeChunk[],
   signal: AbortSignal,
   onScoring = () => {},
+  parsedResume?: ParsedResume,
 ): Promise<AtsAudit> {
+  chunks = parsedResume ? parsedResumeChunks(parsedResume) : chunks;
   const work = chunks.filter(({ section }) => workSection(section));
   const responsibilities = summary.keyResponsibilities;
   const responsibilitySimilarities: number[] = [];
@@ -192,12 +194,13 @@ export function createRagAnalyzer(apiKey: string | undefined) {
     onScoring: () => void,
     signal: AbortSignal,
     mode: ScanMode = "job_match",
+    parsedResume?: ParsedResume,
   ): Promise<GapAnalysis> {
     signal.throwIfAborted();
     if (mode === "general") {
-      const benchmark = generalBenchmark(chunks);
+      const benchmark = generalBenchmark(parsedResume ?? chunks);
       onScoring();
-      const baselineAudit = computeGeneralAudit(chunks, { ...benchmark.jdSummary, targetRoleTitle: benchmark.roleTitle });
+      const baselineAudit = computeGeneralAudit(parsedResume ?? chunks, { ...benchmark.jdSummary, targetRoleTitle: benchmark.roleTitle });
       baselineAudit.targetRoleTitle = benchmark.roleTitle;
       return { ...benchmark, baselineAudit, baselineScore: baselineAudit.totalScore,
         matchedKeywords: baselineAudit.matchedKeywords, missingKeywords: baselineAudit.missingKeywords };
@@ -225,7 +228,7 @@ export function createRagAnalyzer(apiKey: string | undefined) {
       if (!Object.values(jdSummary).some((terms) => terms.length)) {
         throw new HttpError(422, "No job requirements were found. Paste a job description with skills or responsibilities.");
       }
-      const baselineAudit = await scoreResumeAudit(client, jdSummary, roleTitle, chunks, signal, onScoring);
+      const baselineAudit = await scoreResumeAudit(client, jdSummary, roleTitle, chunks, signal, onScoring, parsedResume);
       return { roleTitle, jdSummary, baselineAudit, baselineScore: baselineAudit.totalScore,
         matchedKeywords: baselineAudit.matchedKeywords, missingKeywords: baselineAudit.missingKeywords };
     } catch (error) {

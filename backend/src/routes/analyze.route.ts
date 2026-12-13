@@ -104,7 +104,7 @@ export function createAnalyzeRouter(quota: GuestQuota, scans: ScanRegistry, gemi
       const chunks = parsed.chunks;
       controller.signal.throwIfAborted();
       progress("embedding");
-      const result = await analyze(jdText, chunks, () => progress("scoring"), controller.signal, mode);
+      const result = await analyze(jdText, chunks, () => progress("scoring"), controller.signal, mode, parsed.parsedResume);
       controller.signal.throwIfAborted();
       if (response.destroyed) return;
 
