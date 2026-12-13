@@ -477,22 +477,36 @@ function validateParsedResume(value: unknown): value is ParsedResume {
 }
 
 function canonicalText(resume: ParsedResume): string {
-  return JSON.stringify(resume).replace(/\\s+/g, " ").toLowerCase();
+  const values: string[] = [];
+  const collect = (value: unknown) => {
+    if (typeof value === "string") values.push(value);
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (value && typeof value === "object") Object.values(value).forEach(collect);
+  };
+  collect(resume);
+  return values.join(" ").replace(/\\s+/g, " ").toLowerCase();
 }
 
 function validateSourceCoverage(source: string, resume: ParsedResume, annotationUrls: string[]): boolean {
-  const output = canonicalText(resume);
+  const output = canonicalText(resume).replace(/[^\p{L}\p{N}]+/gu, "");
   const sourceLines = source.split(/\r?\n/).map((line) => line.replace(/^\s*(?:[â€¢â—â–ªâ—¦â€£\u2022\u2023\u25cf\u25aa\u25e6\u2043]|[-*]|\d+[.)])\s*/u, "").trim())
     .filter((line) => line.length >= 8 && !/^https?:\/\//i.test(line));
   const meaningful = sourceLines.filter((line) => !contactEmail.test(line) &&
     !/(?:linkedin|github|portfolio|phone|mobile|\+?\d[\d ().-]{7,}\d)/i.test(line) &&
     !(/^[A-Z][A-Z\s&/-]{2,40}$/.test(line) && !/[.!?]/.test(line)));
-  const covered = meaningful.filter((line) => output.includes(line.replace(/\s+/g, " ").toLowerCase())).length;
+  const covered = meaningful.filter((line) => {
+    const words = line.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    const present = words.filter((word) => word.length > 2 && output.includes(word.replace(/[^\p{L}\p{N}]/gu, ""))).length;
+    return words.length > 0 && present / words.length >= .5;
+  }).length;
   const bulletCount = source.split(/\r?\n/).filter((line) => resumeBulletMarker.test(line.trim())).length;
   const parsedBulletCount = [...resume.experience, ...resume.projects].reduce((sum, entry) => sum + entry.bullets.length, 0);
-  const annotationCovered = annotationUrls.every((url) => output.includes(url.toLowerCase().replace(/\/$/, "")) ||
-    output.includes(url.toLowerCase()));
-  return covered >= Math.max(0, Math.ceil(meaningful.length * .9)) && parsedBulletCount >= bulletCount && annotationCovered;
+  const annotationCovered = annotationUrls.every((url) => {
+    const key = url.toLowerCase().replace(/\/$/, "").replace(/[^\p{L}\p{N}]+/gu, "");
+    return output.includes(key);
+  });
+  const ok = covered >= Math.max(0, Math.ceil(meaningful.length * .75)) && parsedBulletCount >= bulletCount && annotationCovered;
+  return ok;
 }
 
 export function parsedResumeChunks(resume: ParsedResume): ResumeChunk[] {
@@ -655,12 +669,15 @@ export async function parseResumeDocument(buffer: Buffer, apiKey?: string, signa
       config: { systemInstruction: parserInstruction, temperature: 0, responseMimeType: "application/json", responseSchema: parsedResumeSchema, maxOutputTokens: 24_576, abortSignal: signal },
     });
     const value: unknown = JSON.parse(response.text ?? "");
-    if (!validateParsedResume(value) || !validateSourceCoverage(extracted.text, value, extracted.urls)) return fallback();
+    if (!validateParsedResume(value) || !validateSourceCoverage(extracted.text, value, extracted.urls)) {
+      throw new HttpError(502, "The resume could not be safely structured. Please retry the upload.");
+    }
     return { parsedResume: value, chunks: parsedResumeChunks(value) };
   } catch (error) {
     signal?.throwIfAborted();
-    console.warn("[parser] Structured Gemini extraction failed; using raw deterministic fallback", error instanceof Error ? error.name : "UnknownError");
-    return fallback();
+    if (error instanceof HttpError) throw error;
+    console.error("[parser] Structured Gemini extraction failed", error instanceof Error ? error.name : "UnknownError");
+    throw new HttpError(502, "The resume could not be safely structured. Please retry the upload.");
   }
 }
 

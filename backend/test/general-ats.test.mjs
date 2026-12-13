@@ -100,7 +100,19 @@ test("both scan modes preserve 17 source skills and export clean, clickable PDF 
     let data;
     try { data = JSON.parse(request.contents[0].parts[0].text); } catch {}
     let result;
-    if (data?.rewrites) result = { decisions: data.rewrites.map(({ id }) => ({ id, supported: true, addedTechnologies: [] })) };
+    if (data?.rawText) { result = {
+      contact: { fullName: "Casey Sample", headline: "Full Stack MERN Developer", email: "casey@example.test", phone: "+91-7000000000", location: "Bengaluru",
+        links: social.map((url) => ({ label: url.includes("linkedin") ? "LinkedIn" : "GitHub", url })) },
+      summary: "Full Stack MERN Developer who worked on web apps using React and Node.js.",
+      skills: [{ category: "Frontend", items: skills.slice(0, 8) }, { category: "Backend and tools", items: skills.slice(8) }],
+      experience: [{ title: "Full Stack Developer", company: "Sample Works", location: "", dateRange: "January 2021 November 2023",
+        bullets: ["Carried out testing of REST APIs before release.", "Worked with designers to build browser layouts.", "Maintained a production portal that served 400 users."] }],
+      projects: [{ name: "OPRYXA", role: "OPRYXA 1 Months 1 Months", url: projectUrl, techStack: ["React", "Express"],
+        bullets: ["Developed OPRYXA, a lead-generation tool using React.", "Tracked rendering times with browser tooling."] }],
+      education: [{ degree: "Example University | Grade | %", institution: "", dateRange: "September 2016 June 2020", grade: "" }],
+      certifications: [], achievements: [],
+    }; }
+    else if (data?.rewrites) result = { decisions: data.rewrites.map(({ id }) => ({ id, supported: true, addedTechnologies: [] })) };
     else if (data?.bulletCandidates) result = { rewrites: [] };
     else if (data?.chunks) {
       const summary = data.chunks.find(({ section }) => section === "Summary");
