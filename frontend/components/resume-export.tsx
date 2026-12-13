@@ -20,8 +20,9 @@ type WovenChange = HighlightedResumeBullet & {
   originalEnd: string;
 };
 const keywordCasing: Record<string, string> = {
-  api: "API", apis: "APIs", aws: "AWS", ci: "CI", "ci/cd": "CI/CD", css: "CSS", github: "GitHub",
-  html: "HTML", javascript: "JavaScript", "next.js": "Next.js", qa: "QA", rest: "REST",
+  api: "API", apis: "APIs", aws: "AWS", ci: "CI", "ci/cd": "CI/CD", css: "CSS", css3: "CSS3", github: "GitHub",
+  html: "HTML", html5: "HTML5", javascript: "JavaScript", "next.js": "Next.js", "node.js": "Node.js",
+  "react.js": "React.js", qa: "QA", rest: "REST",
   sql: "SQL", typescript: "TypeScript", ui: "UI", ux: "UX",
 };
 
@@ -170,49 +171,78 @@ function restoreWovenBullet(resume: FinalResumePayload, change: WovenChange) {
 
 function categoryPattern(keyword: string) {
   const value = skillKey(keyword);
-  if (/\b(test|testing|qa|quality)\b/u.test(value)) return /\b(test|testing|qa|quality)\b/iu;
-  if (/\b(api|apis|backend|server|rest|graphql|database)\b/u.test(value)) return /\b(backend|api|apis)\b/iu;
-  if (/\b(cloud|delivery|devops|deployment|ci cd)\b/u.test(value)) return /\b(cloud|delivery|devops)\b/iu;
-  if (/\b(frontend|ui|ux|component|accessibility|responsive|react|css|html|tailwind)\b/u.test(value)) {
-    return /\b(frontend|ui|ux|web|accessibility)\b/iu;
+  if (/\b(html5?|css3?|react(?: js)?|angular|vue|next js|svelte|tailwind|frontend|ui|ux|component|accessibility|responsive)\b/u.test(value)) {
+    return /\b(frontend|front end|ui|ux|web|accessibility|design)\b/iu;
   }
-  if (/\b(tool|git|github)\b/u.test(value)) return /\b(tool|practice|core skill)\b/iu;
+  if (/\b(javascript|typescript|python|java|kotlin|golang|go|rust|c|c plus plus|c sharp|ruby|php|sql|swift|scala)\b/u.test(value)) {
+    return /\b(language|programming|technical)\b/iu;
+  }
+  if (/\b(node js|express|nestjs|api|apis|rest|graphql|backend|server|database|mongodb|postgresql|mysql)\b/u.test(value)) {
+    return /\b(backend|api|server|database|data)\b/iu;
+  }
+  if (/\b(docker|kubernetes|aws|azure|gcp|cloud|devops|deployment|ci cd|terraform|jenkins)\b/u.test(value)) {
+    return /\b(cloud|delivery|devops|infrastructure)\b/iu;
+  }
+  if (/\b(test|testing|qa|quality)\b/u.test(value)) return /\b(test|testing|qa|quality)\b/iu;
   return null;
 }
 
-function toggleResumeSkill(resume: FinalResumePayload, keyword: string, added: boolean) {
+function autoCategoryIndex(skills: FinalResumePayload["skills"], keyword: string) {
+  const preferred = categoryPattern(keyword);
+  if (preferred) {
+    const match = skills.findIndex(({ category, items }) => preferred.test(skillKey(category)) && items.length < 200);
+    if (match !== -1) return match;
+  }
+
+  const general = skills.findIndex(({ category, items }) =>
+    (/\b(?:technical\s+)?skills?\b|\bcore competencies\b/iu.test(category)) && items.length < 200);
+  if (general !== -1) return general;
+
+  const available = skills.findIndex(({ items }) => items.length < 200);
+  return available;
+}
+
+function removeAutoCreatedEmptyCategories(
+  skills: FinalResumePayload["skills"],
+  autoCreatedCategories: Set<string>,
+) {
+  return skills.filter(({ category, items }) => {
+    if (items.length || !autoCreatedCategories.has(category)) return true;
+    autoCreatedCategories.delete(category);
+    return false;
+  });
+}
+
+function toggleResumeSkill(
+  resume: FinalResumePayload,
+  keyword: string,
+  added: boolean,
+  targetCategory: string | null,
+  autoCreatedCategories: Set<string>,
+) {
   const key = skillKey(keyword);
   if (added) {
+    const skills = removeAutoCreatedEmptyCategories(resume.skills.map((group) => ({
+      ...group, items: group.items.filter((item) => skillKey(item) !== key),
+    })), autoCreatedCategories);
     return {
       ...resume,
-      skills: resume.skills.map((group) => ({ ...group, items: group.items.filter((item) => skillKey(item) !== key) })),
+      skills,
     };
   }
 
   if (resume.skills.some((group) => group.items.some((item) => skillKey(item) === key))) return resume;
-  const pattern = categoryPattern(keyword);
-  let groupIndex = pattern ? resume.skills.findIndex(({ category }) => pattern.test(category)) : -1;
-  let createCategory = false;
-  if (groupIndex === -1) {
-    groupIndex = resume.skills.findIndex(({ category }) => /\b(tools?|practices?|core skills?)\b/iu.test(category));
-    if (groupIndex === -1) {
-      groupIndex = resume.skills.findIndex(({ category, items }) => !category.trim() && !items.length);
-      createCategory = groupIndex === -1;
-    }
-  }
-
-  if (createCategory && resume.skills.length >= 120) return null;
-  if (groupIndex !== -1 && resume.skills[groupIndex].items.length >= 200) return null;
   const skills = [...resume.skills];
-  if (createCategory) skills.push({ category: "Tools & Practices", items: [displayKeyword(keyword)] });
-  else {
-    const group = skills[groupIndex];
-    skills[groupIndex] = {
-      ...group,
-      category: group.category.trim() ? group.category : "Tools & Practices",
-      items: [...group.items, displayKeyword(keyword)],
-    };
+  let groupIndex = targetCategory === null ? autoCategoryIndex(skills, keyword)
+    : skills.findIndex(({ category }) => category === targetCategory);
+  if (groupIndex === -1) {
+    if (skills.length >= 120) return null;
+    groupIndex = skills.length;
+    skills.push({ category: "Tools & Practices", items: [] });
+    autoCreatedCategories.add("Tools & Practices");
   }
+  if (skills[groupIndex].items.length >= 200) return null;
+  skills[groupIndex] = { ...skills[groupIndex], items: [...skills[groupIndex].items, displayKeyword(keyword)] };
   const styleConfig = resume.styleConfig && {
     ...resume.styleConfig,
     hiddenSections: (resume.styleConfig.hiddenSections ?? []).filter((section) => section !== "skills"),
@@ -220,20 +250,52 @@ function toggleResumeSkill(resume: FinalResumePayload, keyword: string, added: b
   return { ...resume, skills, ...(styleConfig ? { styleConfig } : {}) };
 }
 
-function MissingKeywordInjector({ resume, job, onChange, onHighlight }: {
+function moveResumeSkill(
+  resume: FinalResumePayload,
+  keyword: string,
+  targetIndex: number,
+  autoCreatedCategories: Set<string>,
+) {
+  const sourceIndex = resume.skills.findIndex(({ items }) => items.some((item) => skillKey(item) === skillKey(keyword)));
+  const target = resume.skills[targetIndex];
+  if (sourceIndex === -1 || !target || sourceIndex === targetIndex) return resume;
+  const existing = resume.skills[sourceIndex].items.find((item) => skillKey(item) === skillKey(keyword)) ?? keyword;
+  if (!target.items.some((item) => skillKey(item) === skillKey(keyword)) && target.items.length >= 200) return null;
+
+  const groups = resume.skills.flatMap((group, index) => {
+    const items = group.items.filter((item) => skillKey(item) !== skillKey(keyword));
+    if (!items.length && index !== targetIndex && autoCreatedCategories.has(group.category)) {
+      autoCreatedCategories.delete(group.category);
+      return [];
+    }
+    return [{ ...group, items, sourceIndex: index }];
+  });
+  const destination = groups.findIndex(({ sourceIndex: index }) => index === targetIndex);
+  groups[destination].items.push(existing);
+  return { ...resume, skills: groups.map(({ sourceIndex: _sourceIndex, ...group }) => group) };
+}
+
+function MissingKeywordInjector({ resume, job, onChange, onHighlight, onMoveSkill, autoCreatedCategories }: {
   resume: FinalResumePayload;
   job: AnalysisResult;
   onChange: (resume: FinalResumePayload) => void;
   onHighlight: (location: HighlightedResumeBullet | null) => void;
+  onMoveSkill: (keyword: string, targetIndex: number) => boolean;
+  autoCreatedCategories: Set<string>;
 }) {
   const [error, setError] = useState("");
   const [weavePrompts, setWeavePrompts] = useState<Map<string, string>>(() => new Map());
   const [wovenChanges, setWovenChanges] = useState<Map<string, WovenChange>>(() => new Map());
+  const [targetCategory, setTargetCategory] = useState<string | null>(null);
+  const [creatingCategory, setCreatingCategory] = useState(false);
+  const [categoryDraft, setCategoryDraft] = useState("");
   const { mustHave, niceToHave } = keywordGroups(job);
   const allKeywords = [...mustHave.map((keyword) => ({ keyword, priority: "must" as const })),
     ...niceToHave.map((keyword) => ({ keyword, priority: "nice" as const }))];
   const isAdded = (keyword: string) => resume.skills.some((group) =>
     group.items.some((item) => skillKey(item) === skillKey(keyword)));
+  const currentTarget = targetCategory !== null && resume.skills.some(({ category }) => category === targetCategory)
+    ? targetCategory : null;
   const coveredCount = allKeywords.filter(({ keyword }) => isAdded(keyword)).length;
   const visiblePrompts = Array.from(weavePrompts.entries()).filter(([key, keyword]) =>
     isAdded(keyword) && (wovenChanges.has(key) || (!bulletContainsKeyword(resume, keyword) && !!findRelevantBullet(resume, keyword))));
@@ -295,47 +357,64 @@ function MissingKeywordInjector({ resume, job, onChange, onHighlight }: {
         {keywords.map((keyword) => {
           const added = isAdded(keyword);
           const label = displayKeyword(keyword);
+          const currentIndex = resume.skills.findIndex(({ items }) => items.some((item) => skillKey(item) === skillKey(keyword)));
           return <li key={skillKey(keyword)}>
-            <button type="button" className="keyword-injector-chip" data-priority={priority} data-added={added}
-              aria-pressed={added} aria-label={(added ? "Remove " : "Add ") + label + (added ? " from resume skills" : " to resume skills")}
-              onClick={() => {
-                let next = toggleResumeSkill(resume, keyword, added);
-                let toggleError = "";
-                if (!next) {
-                  setError("The Skills section is full. Remove an item or category before adding another keyword.");
-                  return;
-                }
-                const key = skillKey(keyword);
-                if (added) {
-                  const change = wovenChanges.get(key);
-                  if (change) {
-                    const restored = restoreWovenBullet(next, change);
-                    if (restored?.resume) {
-                      next = restored.resume;
-                      onHighlight(restored.location);
-                      setWovenChanges((current) => {
-                        const updated = new Map(current);
-                        updated.delete(key);
-                        return updated;
-                      });
+            <div className="keyword-injector-item">
+              <button type="button" className="keyword-injector-chip" data-priority={priority} data-added={added}
+                aria-pressed={added} aria-label={(added ? "Remove " : "Add ") + label + (added ? " from resume skills" : " to resume skills")}
+                onClick={() => {
+                  let next = toggleResumeSkill(resume, keyword, added, currentTarget, autoCreatedCategories);
+                  let toggleError = "";
+                  if (!next) {
+                    setError("The selected Skills category is full. Choose another category or remove an item first.");
+                    return;
+                  }
+                  const key = skillKey(keyword);
+                  if (added) {
+                    const change = wovenChanges.get(key);
+                    if (change) {
+                      const restored = restoreWovenBullet(next, change);
+                      if (restored?.resume) {
+                        next = restored.resume;
+                        onHighlight(restored.location);
+                        setWovenChanges((current) => {
+                          const updated = new Map(current);
+                          updated.delete(key);
+                          return updated;
+                        });
+                      } else {
+                        toggleError = "The edited bullet could not be restored because it changed after weaving.";
+                      }
+                    }
+                    dismissPrompt(key);
+                  } else {
+                    const location = !bulletContainsKeyword(resume, keyword) && findRelevantBullet(resume, keyword);
+                    if (location) {
+                      setWeavePrompts((current) => new Map(current).set(key, keyword));
                     } else {
-                      toggleError = "The edited bullet could not be restored because it changed after weaving.";
+                      dismissPrompt(key);
                     }
                   }
-                  dismissPrompt(key);
-                } else {
-                  const location = !bulletContainsKeyword(resume, keyword) && findRelevantBullet(resume, keyword);
-                  if (location) {
-                    setWeavePrompts((current) => new Map(current).set(key, keyword));
+                  setError(toggleError);
+                  if (currentTarget !== null && !next.skills.some(({ category }) => category === currentTarget)) setTargetCategory(null);
+                  onChange(next);
+                }}>
+                <span aria-hidden="true">{added ? "✓ Added:" : "+"}</span> {label}
+              </button>
+              {added && resume.skills.length > 1 && <select className="keyword-injector-move"
+                aria-label={"Move " + label + " to skill category"} value={currentIndex}
+                onChange={(event) => {
+                  if (!onMoveSkill(keyword, Number(event.target.value))) {
+                    setError("That Skills category is full. Remove an item before moving this keyword.");
                   } else {
-                    dismissPrompt(key);
+                    setError("");
                   }
-                }
-                setError(toggleError);
-                onChange(next);
-              }}>
-              <span aria-hidden="true">{added ? "✓ Added:" : "+"}</span> {label}
-            </button>
+                }}>
+                {resume.skills.map((group, index) => <option key={index} value={index}>
+                  {group.category.trim() || "Uncategorized skills"}
+                </option>)}
+              </select>}
+            </div>
           </li>;
         })}
       </ul>
@@ -348,10 +427,54 @@ function MissingKeywordInjector({ resume, job, onChange, onHighlight }: {
         <h3 id="keyword-injector-title">Missing JD Keywords (Click to add if you have this skill)</h3>
         <p>Only add skills you genuinely possess.</p>
       </div>
+      <div className="keyword-target-picker">
+        <label htmlFor="keyword-target-category">Add to:</label>
+        <select id="keyword-target-category" value={currentTarget === null
+          ? "auto" : "category:" + currentTarget} onChange={(event) => {
+          if (event.target.value === "create") {
+            setCreatingCategory(true);
+            return;
+          }
+          setTargetCategory(event.target.value === "auto" ? null : event.target.value.slice("category:".length));
+        }}>
+          <option value="auto">Auto-match (Smart)</option>
+          {resume.skills.map((group, index) => <option key={index} value={"category:" + group.category}>
+            {group.category.trim() || "Uncategorized skills"}
+          </option>)}
+          <option value="create">+ Create new category…</option>
+        </select>
+      </div>
     </div>
-    {allKeywords.length === 0 || coveredCount === allKeywords.length ? (
-      <p className="keywords-covered" role="status">All JD keywords covered ✓</p>
-    ) : <div className="keyword-injector-groups">
+    {creatingCategory && <form className="keyword-target-create" onSubmit={(event) => {
+      event.preventDefault();
+      const category = categoryDraft.trim().replace(/\s+/g, " ");
+      if (!category) {
+        setError("Enter a category name.");
+        return;
+      }
+      const existing = resume.skills.find(({ category: name }) => name.toLowerCase() === category.toLowerCase());
+      if (existing) {
+        setTargetCategory(existing.category);
+      } else if (resume.skills.length < 120) {
+        setTargetCategory(category);
+        onChange({ ...resume, skills: [...resume.skills, { category, items: [] }] });
+      } else {
+        setError("The Skills section already has the maximum number of categories.");
+        return;
+      }
+      setCategoryDraft("");
+      setCreatingCategory(false);
+      setError("");
+    }}>
+      <label htmlFor="new-skill-category">New category</label>
+      <input id="new-skill-category" className="paper-input" value={categoryDraft} maxLength={55}
+        onChange={(event) => setCategoryDraft(event.target.value)} />
+      <button type="submit" className="paper-add">Create</button>
+      <button type="button" className="paper-add" onClick={() => { setCreatingCategory(false); setCategoryDraft(""); }}>Cancel</button>
+    </form>}
+    {(allKeywords.length === 0 || coveredCount === allKeywords.length) &&
+      <p className="keywords-covered" role="status">All JD keywords covered ✓</p>}
+    {allKeywords.length > 0 && <div className="keyword-injector-groups">
       {renderGroup("Must-Have (Knockout Risks)", mustHave, "must")}
       {renderGroup("Nice-to-Have", niceToHave, "nice")}
     </div>}
@@ -454,6 +577,7 @@ export function ResumeExport({ resume, job, roleFit, token, savedId, savedDraft,
   const [paperRevision, setPaperRevision] = useState(0);
   const [highlightedBullet, setHighlightedBullet] = useState<HighlightedResumeBullet | null>(null);
   const active = useRef<AbortController | null>(null);
+  const autoCreatedCategories = useRef(new Set<string>());
   useEffect(() => () => active.current?.abort(), []);
   useEffect(() => {
     if (!highlightedBullet) return;
@@ -514,6 +638,12 @@ export function ResumeExport({ resume, job, roleFit, token, savedId, savedDraft,
 
   const isSaved = !!savedDraft && JSON.stringify(savedDraft) === JSON.stringify(resume);
   const liveScore = liveKeywordScore(resume, job);
+  function moveSkill(keyword: string, targetIndex: number) {
+    const next = moveResumeSkill(resume, keyword, targetIndex, autoCreatedCategories.current);
+    if (!next) return false;
+    onChange(next);
+    return true;
+  }
   return (
     <section className="resume-export" aria-label="Resume Studio">
       <header className="resume-studio-heading">
@@ -536,7 +666,8 @@ export function ResumeExport({ resume, job, roleFit, token, savedId, savedDraft,
         <p role="alert">{error}</p>
         <button type="button" className="review-button" onClick={() => setError("")}>Dismiss</button>
       </div>}
-      <MissingKeywordInjector resume={resume} job={job} onChange={onChange} onHighlight={setHighlightedBullet} />
+      <MissingKeywordInjector resume={resume} job={job} onChange={onChange} onHighlight={setHighlightedBullet}
+        onMoveSkill={moveSkill} autoCreatedCategories={autoCreatedCategories.current} />
       <div className="studio-container">
         <div className="studio-grid">
           <aside className="studio-toolbar" aria-label="Resume customizer">
@@ -553,6 +684,7 @@ export function ResumeExport({ resume, job, roleFit, token, savedId, savedDraft,
             <Customizer config={resume.styleConfig} onChange={(styleConfig) => onChange({ ...resume, styleConfig })} />
             <div className="review-controls">
               <button className="review-button" type="button" disabled={pending === "save"} onClick={() => {
+                autoCreatedCategories.current.clear();
                 onReset();
                 setPaperRevision((revision) => revision + 1);
               }}>Reset Edits</button>
@@ -561,7 +693,8 @@ export function ResumeExport({ resume, job, roleFit, token, savedId, savedDraft,
             </div>
             {isSaved && <p className="studio-help" role="status">Draft saved to My Scans.</p>}
           </aside>
-          <ResumePaperEditor key={paperRevision} resume={resume} onChange={onChange} highlightedBullet={highlightedBullet ?? undefined} />
+          <ResumePaperEditor key={paperRevision} resume={resume} onChange={onChange}
+            onMoveSkill={moveSkill} highlightedBullet={highlightedBullet ?? undefined} />
         </div>
       </div>
     </section>

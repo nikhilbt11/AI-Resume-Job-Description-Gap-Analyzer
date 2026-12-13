@@ -182,7 +182,11 @@ function ProfileLink({ name, value, onCommit }: {
         }} />;
 }
 
-function PaperSkills({ skills, onChange }: { skills: FinalResumePayload["skills"]; onChange: (items: FinalResumePayload["skills"]) => void }) {
+function PaperSkills({ skills, onChange, onMoveSkill }: {
+  skills: FinalResumePayload["skills"];
+  onChange: (items: FinalResumePayload["skills"]) => void;
+  onMoveSkill: (keyword: string, targetIndex: number) => void;
+}) {
   const groups = skills.length ? skills : [{ category: "", items: [] }];
   return <>
     {groups.map((group, index) => {
@@ -196,6 +200,12 @@ function PaperSkills({ skills, onChange }: { skills: FinalResumePayload["skills"
           {group.items.map((item, skill) => <li key={skill}>
             <Inline label={"Skill " + (skill + 1) + " in category " + (index + 1)} value={item}
               onChange={(value) => update({ ...group, items: replaceAt(group.items, skill, value) })} />
+            {groups.length > 1 && <select className="paper-skill-move" aria-label={"Move " + item + " to category"}
+              value={index} onChange={(event) => onMoveSkill(item, Number(event.target.value))}>
+              {groups.map((target, targetIndex) => <option key={targetIndex} value={targetIndex}>
+                {target.category.trim() || "Uncategorized skills"}
+              </option>)}
+            </select>}
             <button type="button" aria-label={"Remove " + (item || "skill " + (skill + 1))}
               onClick={() => update({ ...group, items: removeAt(group.items, skill) })}>×</button>
           </li>)}
@@ -267,9 +277,10 @@ function PaperProjects({ items, highlightedBullet, onChange }: {
   </>;
 }
 
-export function ResumePaperEditor({ resume, onChange, highlightedBullet }: {
+export function ResumePaperEditor({ resume, onChange, onMoveSkill, highlightedBullet }: {
   resume: FinalResumePayload;
   onChange: (next: FinalResumePayload) => void;
+  onMoveSkill: (keyword: string, targetIndex: number) => void;
   highlightedBullet?: HighlightedResumeBullet;
 }) {
   const style = resumeStyle(resume.styleConfig);
@@ -292,7 +303,8 @@ export function ResumePaperEditor({ resume, onChange, highlightedBullet }: {
           {id !== "extras" && <h4>{sectionLabels[id].toUpperCase()}</h4>}
           {id === "summary" && <p><Inline label="Summary" value={resume.summary} multiline limit={40_000}
             onChange={(summary) => onChange({ ...resume, summary })} /></p>}
-          {id === "skills" && <PaperSkills skills={resume.skills} onChange={(skills) => onChange({ ...resume, skills })} />}
+          {id === "skills" && <PaperSkills skills={resume.skills} onChange={(skills) => onChange({ ...resume, skills })}
+            onMoveSkill={onMoveSkill} />}
           {id === "experience" && <PaperExperience items={resume.experience} highlightedBullet={highlightedBullet}
             onChange={(experience) => onChange({ ...resume, experience })} />}
           {id === "projects" && <PaperProjects items={resume.projects} highlightedBullet={highlightedBullet}

@@ -464,6 +464,13 @@ a.keyword-pill:hover { text-decoration: underline; }
 .keyword-injector-heading { align-items: flex-start; }
 .keyword-injector-heading h3 { font-size: .85rem; font-weight: 750; }
 .keyword-injector-heading p { color: var(--muted); font-size: .73rem; }
+.keyword-target-picker { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; color: var(--muted); font-size: .72rem; font-weight: 650; }
+.keyword-target-picker select, .keyword-injector-move, .paper-skill-move { min-width: 0; max-width: 100%; padding: .24rem .4rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--surface); color: var(--ink); font: inherit; }
+.keyword-target-picker select { max-width: min(15rem, 68vw); }
+.keyword-injector-item { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .25rem; max-width: 100%; }
+.keyword-injector-move { max-width: 9.5rem; padding: .2rem .3rem; font-size: .68rem; }
+.keyword-target-create { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; font-size: .72rem; }
+.keyword-target-create .paper-input { width: min(14rem, 100%); }
 .keyword-injector-groups { display: grid; gap: .65rem; }
 .keyword-injector-group { display: grid; gap: .35rem; min-width: 0; }
 .keyword-injector-group h4 { font-size: .74rem; font-weight: 720; }
@@ -925,6 +932,7 @@ a.keyword-pill:hover { text-decoration: underline; }
 .studio-paper .paper-entries { list-style: none; padding-inline-start: 0; }
 .studio-paper .paper-skill-list { display: flex; gap: .3rem; flex-wrap: wrap; padding: 0; list-style: none; }
 .studio-paper .paper-skill-list li { display: inline-flex; align-items: baseline; gap: .2rem; margin: 0; padding: .08rem .25rem; border: 1px solid var(--border); border-radius: .5rem; }
+.paper-skill-move { max-width: 8rem; padding: .12rem .25rem; font-size: .62rem; }
 .paper-skill-input { display: flex; align-items: center; gap: .3rem; margin-top: .25rem; }
 
 @container resume-studio (min-width: 645px) {
