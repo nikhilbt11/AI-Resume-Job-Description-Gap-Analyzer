@@ -26,6 +26,12 @@ function requirements(value: unknown) {
   return Array.isArray(value) && value.length <= 12 && value.every((item: unknown) => text(item, 240));
 }
 
+function hasCanonicalResume(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || !isRecord(value.contact) || typeof value.summary !== "string") return false;
+  return ["skills", "experience", "projects", "education", "certifications", "achievements"]
+    .every((key) => Array.isArray(value[key]));
+}
+
 function validate(body: unknown): asserts body is TailorRequest {
   if (!isRecord(body) || typeof body.scanId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.scanId)) {
     throw new HttpError(400, "scanId must be the UUID returned by analysis.");
@@ -33,8 +39,13 @@ function validate(body: unknown): asserts body is TailorRequest {
   if (body.mode !== undefined && body.mode !== "job_match" && body.mode !== "general") {
     throw new HttpError(400, "Choose job_match or general as the scan mode.");
   }
+  const canonical = body.parsedResume !== undefined;
+  if (canonical && !hasCanonicalResume(body.parsedResume)) {
+    throw new HttpError(400, "parsedResume must contain the canonical resume sections.");
+  }
+  const maxChunkContent = canonical ? 40_000 : 850;
   if (!Array.isArray(body.chunks) || !body.chunks.length || !records(body.chunks, 64, ({ id, section, content }) =>
-    text(id, 40) && text(section, 80) && text(content, 850))) {
+    text(id, 40) && text(section, 80) && text(content, maxChunkContent))) {
     throw new HttpError(400, "chunks must contain the original resume chunks with id, section and content.");
   }
   if (!isRecord(body.jdSummary) || !requirements(body.jdSummary.requiredSkills) || !requirements(body.jdSummary.preferredSkills) ||
