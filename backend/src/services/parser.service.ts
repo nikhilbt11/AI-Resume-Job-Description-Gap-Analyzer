@@ -12,18 +12,33 @@ const headings = new Map([
   ["experience", "Experience"],
   ["work experience", "Work Experience"],
   ["professional experience", "Experience"],
+  ["employment history", "Experience"],
+  ["work history", "Experience"],
+  ["career history", "Experience"],
   ["projects", "Projects"],
+  ["key projects", "Projects"],
+  ["selected projects", "Projects"],
+  ["personal projects", "Projects"],
+  ["academic projects", "Projects"],
+  ["notable projects", "Projects"],
+  ["project experience", "Projects"],
   ["skills", "Skills"],
   ["technical skills", "Skills"],
   ["core skills", "Skills"],
   ["core competencies", "Skills"],
+  ["tech stack", "Skills"],
+  ["technology stack", "Skills"],
+  ["tools & technologies", "Skills"],
+  ["areas of expertise", "Skills"],
   ["skills & technologies", "Skills"],
   ["technical proficiencies", "Skills"],
   ["education", "Education"],
   ["certifications", "Certifications"],
   ["certification", "Certifications"],
+  ["certificate", "Certifications"],
   ["certificates", "Certifications"],
   ["licenses & certifications", "Certifications"],
+  ["courses & certifications", "Certifications"],
   ["achievements", "Achievements"],
   ["awards & achievements", "Achievements"],
   ["additional information", "Additional Information"],
@@ -128,7 +143,7 @@ function normalizeParagraphs(lines: string[], section: string): string {
     const contact = (section === "Resume" || section === "Summary") && isContactRow(text);
     let nextIndex = index + 1;
     while (nextIndex < sourceLines.length && !sourceLines[nextIndex]) nextIndex++;
-    const entryBoundary = !marker && (section === "Skills" || text !== line || supplementaryEntry(text, section) ||
+    const entryBoundary = !marker && (section === "Skills" || projectDetailLine.test(text) || text !== line || supplementaryEntry(text, section) ||
       resumeUrls(text).some((part) => text === part.text) ||
       resumeEntryBoundary(text, sourceLines[nextIndex], section));
     const newBullet = marker || (!entryBoundary && resumeActionStart.test(text) &&
@@ -181,7 +196,95 @@ function chunkText(content: string, overlap: number): string[] {
 }
 
 function sectionHeading(line: string) {
-  return headings.get(line.split(":", 1)[0].trim().toLowerCase().replace(/[-‐‑–]+/g, " ").replace(/\s+/g, " "));
+  return headings.get(line.split(":", 1)[0].replace(/\s*:\s*$/, "").trim().toLowerCase().replace(/[-‐‑–]+/g, " ").replace(/\s+/g, " "));
+}
+
+const skillCategoryLine = /^[\p{L}][\p{L}\p{N} &/+.-]{0,39}:\s*[^:]+(?:[,;|]\s*[^:]+)+$/u;
+const technicalListLine = /^(?=.*(?:[,|;].*){1,})(?!.*[.!?]\s*$)(?:[\p{L}\p{N}+#./&(),;|\\' -]+)$/u;
+const dateRangeLine = (line: string) => roleDateRange.test(line) ||
+  /\b(?:19|20)\d{2}\s*(?:[-‐‑–—]|to)\s*(?:(?:[A-Za-z]{3,9}\.?\s+)?(?:19|20)\d{2}|present|current|ongoing|now)\b/i.test(line);
+const projectMarkerLine = /^(?:\d{1,2}[.)]\s+|(?:tech(?:nology)?\s+used|project\s+link|live\s+demo|repository)\s*:)/i;
+const projectDetailLine = /^(?:tech(?:nology)?\s+used|project\s+link|live\s+demo|repository)\s*:/i;
+
+type ParsedSection = { name: string; lines: string[]; inferred?: boolean };
+
+function implicitSections(section: ParsedSection): ParsedSection[] {
+  if (!(["Resume", "Summary"].includes(section.name))) return [section];
+  const source = section.lines;
+  const blocks: { name: "Skills" | "Experience" | "Projects"; indexes: number[] }[] = [];
+  const used = new Set<number>();
+  for (let index = 0; index < source.length;) {
+    if (!skillCategoryLine.test(source[index])) { index++; continue; }
+    const indexes: number[] = [];
+    let cursor = index;
+    while (cursor < source.length && (!source[cursor] || skillCategoryLine.test(source[cursor]))) {
+      if (source[cursor]) indexes.push(cursor);
+      cursor++;
+    }
+    if (indexes.length >= 2) {
+      blocks.push({ name: "Skills", indexes });
+      indexes.forEach((item) => used.add(item));
+    }
+    index = cursor;
+  }
+
+  if (section.name === "Resume") {
+    for (let index = 0; index < source.length;) {
+      if (used.has(index) || !technicalListLine.test(source[index])) { index++; continue; }
+      const indexes: number[] = [];
+      let cursor = index;
+      while (cursor < source.length && (!source[cursor] || technicalListLine.test(source[cursor]))) {
+        if (source[cursor] && !used.has(cursor)) indexes.push(cursor);
+        cursor++;
+      }
+      if (indexes.length >= 2 && indexes.every((item) => source[item].length <= 120)) {
+        blocks.push({ name: "Skills", indexes });
+        indexes.forEach((item) => used.add(item));
+      }
+      index = cursor;
+    }
+  }
+
+  if (section.name === "Resume") {
+    for (let index = 0; index < source.length; index++) {
+      const titleFollowedByProjectDetail = titleWords.test(source[index]) && projectDetailLine.test(source[index + 1] ?? "");
+      if (used.has(index) || !source[index] || (!dateRangeLine(source[index]) && !projectMarkerLine.test(source[index]) && !titleFollowedByProjectDetail)) continue;
+      const project = projectMarkerLine.test(source[index]) || titleFollowedByProjectDetail;
+      const indexes = project
+        ? (titleFollowedByProjectDetail ? [index] : (index > 0 && source[index - 1] && !used.has(index - 1) ? [index - 1, index] : [index]))
+        : (index > 0 && source[index - 1] && !used.has(index - 1) && !resumeBulletMarker.test(source[index - 1]) ? [index - 1, index] : [index]);
+      let cursor = index + 1;
+      while (cursor < source.length && (resumeBulletMarker.test(source[cursor]) || resumeActionStart.test(source[cursor]) ||
+        projectDetailLine.test(source[cursor]) || !source[cursor])) {
+        if (source[cursor]) indexes.push(cursor);
+        cursor++;
+      }
+      if (indexes.some((item) => resumeActionStart.test(source[item]) || resumeBulletMarker.test(source[item]))) {
+        blocks.push({ name: project ? "Projects" : "Experience", indexes });
+        indexes.forEach((item) => used.add(item));
+        index = cursor - 1;
+      }
+    }
+  }
+
+  if (!blocks.length) return [section];
+  const byStart = new Map<number, { name: string; indexes: number[] }>();
+  for (const block of blocks) byStart.set(Math.min(...block.indexes), block);
+  const output: ParsedSection[] = [];
+  let current: ParsedSection | undefined;
+  for (let index = 0; index < source.length; index++) {
+    const block = byStart.get(index);
+    if (block) {
+      if (current?.lines.length) output.push(current);
+      current = undefined;
+      output.push({ name: block.name, lines: block.indexes.map((item) => source[item]).filter(Boolean), inferred: true });
+    } else if (!used.has(index)) {
+      current ??= { name: section.name, lines: [], inferred: section.inferred };
+      current.lines.push(source[index]);
+    }
+  }
+  if (current?.lines.length) output.push(current);
+  return output;
 }
 
 export function chunkResume(text: string): ResumeChunk[] {
@@ -196,7 +299,7 @@ export function chunkResume(text: string): ResumeChunk[] {
       return clean ? [clean] : [];
     });
 
-  const sections: { name: string; lines: string[] }[] = [{ name: "Resume", lines: [] }];
+  const sections: ParsedSection[] = [{ name: "Resume", lines: [] }];
   let section = sections[0];
   for (const raw of lines) {
     const line = raw.replace(/\s*\t\s*/g, section.name === "Skills" ? " | " : " ");
@@ -212,9 +315,10 @@ export function chunkResume(text: string): ResumeChunk[] {
     }
   }
 
-  const chunks = sections.flatMap(({ name, lines: sectionLines }) =>
+  const inferred = sections.flatMap(implicitSections);
+  const chunks = inferred.flatMap(({ name, lines: sectionLines, inferred: wasInferred }) =>
     chunkText(normalizeParagraphs(sectionLines, name), sections.length === 1 ? overlapLength : 0)
-      .map((content) => ({ section: name, content })),
+      .map((content) => ({ section: name, content, ...(wasInferred ? { inferred: true } : {}) })),
   );
 
   return chunks.map((chunk, index) => ({ id: "chunk_" + (index + 1), ...chunk }));

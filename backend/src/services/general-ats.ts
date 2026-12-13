@@ -1,7 +1,7 @@
 import type { AtsAudit, AtsPillar, JdSummary, ResumeChunk } from "../../contracts/tailor.js";
 import { workSection } from "./ats-audit.js";
 import { contactEmail, resumeActionStart, resumeBulletMarker, resumeEntryHeading, unheadedSummary } from "./parser.service.js";
-import { cleanResumeLine, datedSection, normalizeRoleDates, originalSkillGroups, roleDateRange, urlParts } from "./resume-hygiene.js";
+import { cleanResumeLine, datedSection, inferredSectionNotes, normalizeRoleDates, originalSkillGroups, roleDateRange, urlParts } from "./resume-hygiene.js";
 import { requirementMentions, requirementPassages } from "./requirement-match.js";
 
 const profiles = [
@@ -96,7 +96,8 @@ export function computeGeneralAudit(chunks: ResumeChunk[], benchmark: JdSummary)
     (bullets.length && tenure ? 3 : 0)));
   const checks: [string, boolean, string][] = [
     ["Contact header", contactEmail.test(headers), "Provide a selectable email in the contact header."],
-    ["Recognizable sections", Boolean(skills.length && lines.length), "Use standard Skills and Experience or Projects headings."],
+    ["Recognizable sections", Boolean(skills.length && lines.length), "Use standard Skills and Experience or Projects headings." +
+      (inferredSectionNotes(chunks).length ? " " + inferredSectionNotes(chunks).join(" ") : "")],
     ["Standardized dates", dates.length > 0 && dates.every((line) => normalizeRoleDates(line) === line),
       dates.length ? dates.length + " date ranges checked. Months are abbreviated where provided." : "Add date ranges to Experience or Education entries."],
     ["Clean text", chunks.every(({ content }) => content.split("\n").filter(Boolean).every((line) => cleanResumeLine(line) === line.trim())), "Remove PDF footer text, badges, and stray template fragments."],

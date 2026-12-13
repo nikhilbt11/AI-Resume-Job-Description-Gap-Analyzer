@@ -100,6 +100,17 @@ export function originalSkillGroups(chunks: ResumeChunk[]) {
   return [...categories].map(([category, items]) => ({ category, items }));
 }
 
+export function inferredSectionNotes(chunks: ResumeChunk[]) {
+  const sections = [...new Set(chunks.filter(({ inferred }) => inferred).map(({ section }) => section))];
+  return sections.map((section) => {
+    const heading = section.toUpperCase();
+    const reason = section === "Skills"
+      ? "so enterprise ATS parsers index your skills properly."
+      : "so enterprise ATS parsers index this content properly.";
+    return "Added missing '" + heading + "' section heading " + reason;
+  });
+}
+
 export function organizeFlatSkills(groups: ReturnType<typeof originalSkillGroups>) {
   if (groups.length !== 1 || !/^skills$/i.test(groups[0].category)) return groups;
   const labels = [

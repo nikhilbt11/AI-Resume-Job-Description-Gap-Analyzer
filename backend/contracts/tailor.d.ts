@@ -1,6 +1,6 @@
 export type ScanMode = "job_match" | "general";
 
-export type ResumeChunk = { id: string; section: string; content: string };
+export type ResumeChunk = { id: string; section: string; content: string; inferred?: boolean };
 
 export type JdSummary = {
   requiredSkills: string[];

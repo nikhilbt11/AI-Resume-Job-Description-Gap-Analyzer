@@ -1,6 +1,7 @@
 import type { AtsAudit, AtsHygieneCheck, AtsPillar, JdSummary, ResumeChunk } from "../../contracts/tailor.js";
 import { contactEmail, githubLabel, linkedinLabel, resumeActionStart, resumeBulletMarker, resumeEntryHeading, unheadedSummary } from "./parser.service.js";
 import { requirementKey, requirementMentions, requirementPassages } from "./requirement-match.js";
+import { inferredSectionNotes } from "./resume-hygiene.js";
 
 type AuditJob = JdSummary & { targetRoleTitle: string };
 type AuditResume = { chunks: ResumeChunk[]; responsibilitySimilarities: readonly number[] };
@@ -112,6 +113,7 @@ export function computeAtsAudit(resume: AuditResume, jd: AuditJob): AtsAudit {
   const missingSections = ["Summary", "Skills", "Experience", "Projects", "Education"].filter((name) =>
     !(name === "Summary" && inferredSummary) && !evidence.some(({ section, lines }) =>
       lines.length && (section === name || (name === "Experience" && section === "Work Experience"))));
+  const inferredNotes = inferredSectionNotes(resume.chunks);
   const openers = new Map<string, number>();
   for (const bullet of bullets) {
     const opener = words(bullet)[0]?.toLowerCase();
@@ -125,7 +127,8 @@ export function computeAtsAudit(resume: AuditResume, jd: AuditJob): AtsAudit {
         : "Add month and year ranges to Experience entries."),
     check("Bullet Length", bullets.length > 0 && !short && !long, bullets.length ? short + " under 8 words and " + long + " over 38 words across " + bullets.length + " bullets." : "No Experience or Project bullets were detected."),
     check("Word Count", wordCount >= 400 && wordCount <= 850, wordCount + " words detected. Suggested range is 400–850."),
-    check("Core Sections", !missingSections.length, missingSections.length ? "Missing " + missingSections.join(", ") + "." : "All five core sections detected."),
+    check("Core Sections", !missingSections.length, (missingSections.length ? "Missing " + missingSections.join(", ") + "." : "All five core sections detected.") +
+      (inferredNotes.length ? " " + inferredNotes.join(" ") : "")),
   ];
   const impact = 0.5 * pct(bullets.filter((bullet) => strongVerb.test(bullet)).length, bullets.length) +
     0.2 * (bullets.length ? Math.max(0, 100 - repetition.reduce((sum, [, count]) => sum + (count - 3) * 20, 0)) : 0) +
