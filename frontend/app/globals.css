@@ -979,6 +979,8 @@ a.keyword-pill:hover { text-decoration: underline; }
 }
 @media (max-width: 767px) {
   .credit-pack-list, .footer-columns { grid-template-columns: minmax(0, 1fr); }
+  .credit-pack { width: 100%; box-sizing: border-box; }
+  .credit-pack .primary { width: 100%; min-width: 0; justify-self: stretch; }
   .free-tier-card { align-items: flex-start; flex-direction: column; }
 }
 .scan-mode {
